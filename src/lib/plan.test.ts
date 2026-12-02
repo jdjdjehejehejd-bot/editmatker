@@ -147,4 +147,29 @@ describe("격투기 편집 계획", () => {
     expect(new Set(blocks).size).toBe(3);
     for (let i = 1; i < order.length; i++) expect(order[i]).not.toBe(order[i - 1]);
   });
+
+  it("noRepeat: 장면이 모자라도 같은 장면을 다시 쓰지 않고 컷을 길게, 구간 안은 원본 순서대로", () => {
+    const style = parseStyle("빠르게 강렬한");
+    const plan = buildPlan({ highlights: hs, style, totalSeconds: 30, minCutBeats: 2, noRepeat: true });
+    const keys = plan.segments.map(s => `${s.sourceId}@${Math.round(s.srcStart)}`);
+    expect(plan.segments.length).toBeLessThanOrEqual(hs.length);
+    expect(new Set(plan.segments.map(s => hs.findIndex(h => s.srcStart >= h.start - 1 && s.srcStart < h.start + h.length))).size).toBe(plan.segments.length);
+    expect(keys.length).toBe(plan.segments.length);
+    // 길이는 그대로 채움
+    expect(Math.abs(plan.duration - 30)).toBeLessThan((60 / plan.bpm) * 4);
+    for (const section of ["intro", "drop", "outro"]) {
+      const starts = plan.segments.filter(s => s.section === section).map(s => s.srcStart);
+      expect(starts).toEqual([...starts].sort((a, b) => a - b));
+    }
+  });
+
+  it("quietCuts: 구간 안의 컷은 줌 펀치·휩·흔들림 없이 바로 컷", () => {
+    const style = parseStyle("빠르게 강렬한");
+    style.effects.add("shake");
+    const plan = buildPlan({ highlights: hs, style, totalSeconds: 20, quietCuts: true });
+    plan.segments.forEach((s, i) => {
+      expect(s.shake).toBe(false);
+      if (i > 0 && plan.segments[i - 1].section === s.section) expect(s.transition).toBe("cut");
+    });
+  });
 });

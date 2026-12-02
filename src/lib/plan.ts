@@ -47,8 +47,16 @@ export interface PlanInput {
    * 컷 하나의 최소 박자 수. 격투기는 한 박자(0.4초 남짓) 컷이면 펀치가 들어가기 전에 끊기므로 2박 이상으로.
    */
   minCutBeats?: number;
-  /** 번쩍임을 컷마다 넣지 않고 구간이 바뀔 때만 (결정적 순간 강조가 따로 있는 격투기 — 컷마다 번쩍이면 의미 없는 전환처럼 보임) */
+  /**
+   * 자동 편집 툴처럼 깔끔하게: 번쩍임·전환 효과(줌 펀치·휩·글리치·흔들림)는 컷마다 넣지 않고 구간이 바뀔 때만,
+   * 컷은 박자에 맞춘 깔끔한 컷으로 (결정적 순간 강조는 그대로). 격투기처럼 동작 자체가 볼거리인 영상용.
+   */
   quietCuts?: boolean;
+  /**
+   * 같은 장면을 다시 쓰지 않습니다. 장면이 컷 수보다 적으면 옆 컷을 합쳐 컷을 길게(원본을 이어서 더 보여 줌) 하고,
+   * 한 구간 안의 장면은 원본 시간 순서대로 놓아 흐름이 이어지게 합니다.
+   */
+  noRepeat?: boolean;
 }
 
 export const SLOWMO_RATE = 0.65;
@@ -172,6 +180,32 @@ export function velocitySource(p: number): number {
   return 1.55 * p - (1.1 / Math.PI) * (1 - Math.cos(Math.PI * p));
 }
 
+/** 깔끔한 컷 모드에서 구간 안의 전환: 직접 고른 전환·감성 무드의 크로스페이드는 지키고, 나머지는 바로 컷 */
+function quietTransition(style: EditStyle): Segment["transition"] {
+  if (style.transition) return style.transition;
+  return style.mood === "emotional" ? "fade" : "cut";
+}
+
+/** 컷 수가 장면 수 이하가 되도록 같은 구간의 이웃 컷을 합칩니다(가장 짧은 컷부터, 드롭의 컷은 마지막에). */
+function mergeToFit(sections: { section: Section; beats: number }[], scenes: number) {
+  const limit = Math.max(1, scenes);
+  while (sections.length > limit) {
+    let best = -1;
+    let bestCost = Infinity;
+    for (let i = 0; i + 1 < sections.length; i++) {
+      if (sections[i].section !== sections[i + 1].section) continue;
+      const cost = sections[i].beats + sections[i + 1].beats + (sections[i].section === "drop" ? 0.5 : 0);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = i;
+      }
+    }
+    if (best < 0) break;
+    sections[best].beats += sections[best + 1].beats;
+    sections.splice(best + 1, 1);
+  }
+}
+
 export function buildPlan(input: PlanInput): EditPlan {
   const { style } = input;
   const bpm = input.bpm ?? style.bpm;
@@ -195,6 +229,7 @@ export function buildPlan(input: PlanInput): EditPlan {
     ...(outroBeats ? fillSection(cutBeats.outro, outroBeats) : []).map(beats => ({ section: "outro" as const, beats })),
   ];
 
+  if (input.noRepeat) mergeToFit(sections, input.highlights.length);
   const pool = interleaveBySource(input.highlights, Math.max(input.highlights.length, sections.length));
   if (!pool.length) return { bpm, beatOffset, dropAt: beatOffset + dropBeat * beat, duration: 0, segments: [] };
 
@@ -213,6 +248,21 @@ export function buildPlan(input: PlanInput): EditPlan {
       assigned.set(i, { h, reuse });
     });
   }
+  if (input.noRepeat) {
+    // 한 구간 안에서는 같은 영상의 장면을 원본 시간 순서대로 (자리만 바꿔 앉힘 — 어느 장면이 어느 구간에 가는지는 그대로)
+    for (const section of ["intro", "drop", "outro"] as const) {
+      const slots = sections.map((s, i) => i).filter(i => sections[i].section === section);
+      const bySource = new Map<string, number[]>();
+      for (const i of slots) {
+        const id = assigned.get(i)!.h.sourceId;
+        bySource.set(id, [...(bySource.get(id) ?? []), i]);
+      }
+      for (const list of bySource.values()) {
+        const items = list.map(i => assigned.get(i)!).sort((a, b) => a.h.start - b.h.start);
+        list.forEach((i, k) => assigned.set(i, items[k]));
+      }
+    }
+  }
 
   const segments: Segment[] = [];
   let cursor = 0;
@@ -223,10 +273,12 @@ export function buildPlan(input: PlanInput): EditPlan {
     const { h, reuse } = assigned.get(i)!;
     // 긴 컷은 슬로모션으로 여운을 줍니다. 감성 무드는 인트로에도 적용합니다.
     const slowAllowed = section !== "intro" || style.mood === "emotional";
-    const rate = style.effects.has("slowmo") && beats >= 4 && slowAllowed ? SLOWMO_RATE : 1;
+    // 장면이 모자라 합친 긴 컷은 원본을 이어서 보여 주는 것이라 느리게 늘어지지 않게 제 속도로.
+    const rate = style.effects.has("slowmo") && beats >= 4 && slowAllowed && !(input.noRepeat && beats > 4) ? SLOWMO_RATE : 1;
     const srcLength = duration * rate;
     const shift = Math.max(0, h.length - srcLength);
     const inDrop = section === "drop";
+    const boundary = i > 0 && sections[i - 1].section !== section;
     const velocity = style.effects.has("velocity") && inDrop && beats >= 2 && rate === 1;
     // 벨로시티는 원본을 고르게 재생하지 않아(빠르게 → 느리게 → 빠르게) 컷 하나가 원본의 85%쯤만 보여 줍니다.
     const srcSpan = velocity ? srcLength * velocitySource(1) : srcLength;
@@ -253,10 +305,10 @@ export function buildPlan(input: PlanInput): EditPlan {
       rate,
       section,
       zoom: style.effects.has("zoom") ? (i % 2 === 0 ? "in" : "out") : "none",
-      flash: style.effects.has("flash") && ((!input.quietCuts && (inDrop || section === "outro")) || (i > 0 && sections[i - 1].section !== section)),
-      glitch: style.effects.has("glitch") && inDrop && dropIndex % 4 === 3,
-      shake: style.effects.has("shake") && inDrop,
-      transition: i === 0 ? "cut" : pickTransition(style, section, inDrop ? dropIndex : -1),
+      flash: style.effects.has("flash") && ((!input.quietCuts && (inDrop || section === "outro")) || boundary),
+      glitch: style.effects.has("glitch") && inDrop && (input.quietCuts ? boundary : dropIndex % 4 === 3),
+      shake: style.effects.has("shake") && inDrop && !input.quietCuts,
+      transition: i === 0 ? "cut" : input.quietCuts && !boundary ? quietTransition(style) : pickTransition(style, section, inDrop ? dropIndex : -1),
       velocity,
       hitAt: hitTime(h, srcStart, rate, duration, velocity),
     });
