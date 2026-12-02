@@ -775,7 +775,7 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
 
   events.step("plan", "비트에 맞춰 컷을 배치하는 중");
   // 격투기 영상이 대부분이면: 한 박자 컷은 펀치가 들어가기 전에 끊기므로 2박 이상으로, 번쩍임은 구간이 바뀔 때만
-  // (공격이 들어가는 순간의 강조는 따로 넣음).
+  // (공격이 들어가는 순간의 강조는 따로 넣음). 컷 사이 전환 효과(줌 펀치·휩·흔들림)도 구간이 바뀔 때만 — 동작이 잘 보이게 깔끔한 컷으로.
   const combat = loaded.length > 0 && loaded.filter(s => s.sport === "combat").length * 2 >= loaded.length;
   const plan = buildPlan({
     highlights: loaded.flatMap(s => s.highlights),
@@ -784,6 +784,8 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
     bpm,
     beatOffset: userMusic?.beatOffset,
     dropAt: userMusic?.dropAt,
+    // 자동 편집 툴처럼 같은 장면을 되풀이하지 않고(모자라면 컷을 길게), 한 구간 안에서는 원본 순서대로.
+    noRepeat: true,
     ...(combat ? { minCutBeats: 2, quietCuts: true } : {}),
   });
   const outroAt = plan.segments.find(s => s.section === "outro")?.start ?? plan.duration;
