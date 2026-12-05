@@ -15,7 +15,7 @@
 //   EDITMATKER_ORIGINS     추가로 허용할 웹앱 주소 (쉼표 구분)
 
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { lstat, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -161,36 +161,65 @@ async function searchReddit(query, limit) {
   return response.json();
 }
 
-const downloads = new Map();
+const mediaTransfers = new Map();
 
-async function downloadMedia(mediaUrl) {
-  const key = createHash("sha1").update(mediaUrl).digest("hex").slice(0, 20);
+async function downloadMedia(mediaUrl, outputPrefix) {
   await mkdir(CACHE_DIR, { recursive: true });
-  const existing = (await readdir(CACHE_DIR)).find(name => name.startsWith(`${key}.`) && !name.endsWith(".part"));
-  if (existing) return path.join(CACHE_DIR, existing);
-  if (!downloads.has(key)) {
-    const job = (async () => {
-      const out = await run(
-        [
-          "-f", FORMAT,
-          ...(hasFfmpeg ? ["--merge-output-format", "mp4"] : []),
-          "--max-filesize", MAX_FILESIZE,
-          "--match-filters", `duration <=? ${MAX_DURATION} & !is_live`,
-          "--no-playlist",
-          "--no-warnings",
-          "-o", path.join(CACHE_DIR, `${key}.%(ext)s`),
-          "--print", "after_move:filepath",
-          mediaUrl,
-        ],
-        5 * 60_000
-      );
-      const file = out.trim().split("\n").filter(Boolean).pop();
-      if (!file || !existsSync(file)) throw new Error("영상이 너무 길거나 커서 받지 않았어요.");
+  const out = await run(
+    [
+      "-f", FORMAT,
+      ...(hasFfmpeg ? ["--merge-output-format", "mp4"] : []),
+      "--max-filesize", MAX_FILESIZE,
+      "--match-filters", `duration <=? ${MAX_DURATION} & !is_live`,
+      "--no-playlist",
+      "--no-warnings",
+      "-o", path.join(CACHE_DIR, `${outputPrefix}.%(ext)s`),
+      "--print", "after_move:filepath",
+      mediaUrl,
+    ],
+    5 * 60_000
+  );
+  const file = out.trim().split("\n").filter(Boolean).pop();
+  if (!file || !existsSync(file)) throw new Error("영상이 너무 길거나 커서 받지 않았어요.");
+  return file;
+}
+
+function acquireMedia(mediaUrl) {
+  const key = createHash("sha1").update(mediaUrl).digest("hex").slice(0, 20);
+  let transfer = mediaTransfers.get(key);
+  if (!transfer || transfer.closing) {
+    const outputPrefix = `${key}-${randomUUID()}`;
+    transfer = { users: 0, file: null, closing: false, promise: null };
+    mediaTransfers.set(key, transfer);
+    transfer.promise = downloadMedia(mediaUrl, outputPrefix).then(file => {
+      transfer.file = file;
       return file;
-    })().finally(() => downloads.delete(key));
-    downloads.set(key, job);
+    }).catch(async error => {
+      transfer.closing = true;
+      if (mediaTransfers.get(key) === transfer) mediaTransfers.delete(key);
+      const prefix = `${outputPrefix}.`;
+      await Promise.all((await readdir(CACHE_DIR).catch(() => [])).filter(name => name.startsWith(prefix)).map(name => rm(path.join(CACHE_DIR, name), { force: true }).catch(() => {})));
+      throw error;
+    });
   }
-  return downloads.get(key);
+
+  transfer.users++;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    transfer.users--;
+    if (transfer.users === 0) {
+      transfer.closing = true;
+      if (mediaTransfers.get(key) === transfer) mediaTransfers.delete(key);
+      if (transfer.file) void rm(transfer.file, { force: true }).catch(() => {});
+    }
+  };
+
+  return transfer.promise.then(file => ({ file, release }), error => {
+    release();
+    throw error;
+  });
 }
 
 async function cleanCache() {
@@ -293,10 +322,30 @@ export function createHelperServer() {
           if (proxied.status !== 400) return await pipeWebResponse(res, proxied);
         }
         if (!isAllowedMediaUrl(mediaUrl)) return sendJson(res, 400, { error: "YouTube·Reddit 주소만 받을 수 있어요." });
-        const file = await downloadMedia(mediaUrl);
-        const info = await stat(file);
-        res.writeHead(200, { "Content-Type": file.endsWith(".webm") ? "video/webm" : "video/mp4", "Content-Length": info.size, "Cache-Control": "no-store" });
-        return createReadStream(file).pipe(res);
+        const { file, release } = await acquireMedia(mediaUrl);
+        let released = false;
+        const cleanup = () => {
+          if (released) return;
+          released = true;
+          release();
+        };
+        res.once("finish", cleanup);
+        res.once("close", cleanup);
+        try {
+          if (res.destroyed) return cleanup();
+          const info = await stat(file);
+          res.writeHead(200, { "Content-Type": file.endsWith(".webm") ? "video/webm" : "video/mp4", "Content-Length": info.size, "Cache-Control": "no-store" });
+          const stream = createReadStream(file);
+          stream.once("error", () => {
+            cleanup();
+            if (!res.destroyed) res.destroy();
+          });
+          return stream.pipe(res);
+        } catch (error) {
+          cleanup();
+          if (res.headersSent || res.destroyed) return res.destroy();
+          throw error;
+        }
       }
       if (url.pathname.startsWith("/api/")) return sendJson(res, 404, { error: "없는 경로예요." });
       return serveStatic(req, res, url.pathname);

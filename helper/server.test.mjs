@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -19,7 +19,7 @@ if (args.includes("--dump-single-json")) {
 }
 const out = args[args.indexOf("-o") + 1].replace("%(ext)s", "mp4");
 require("fs").writeFileSync(out, "FAKEVIDEO");
-console.log(out);
+setTimeout(() => console.log(out), 100);
 `
 );
 chmodSync(fake, 0o755);
@@ -108,11 +108,19 @@ describe("로컬 도우미", () => {
     expect(await stock.json()).toMatchObject({ error: "지원하지 않는 출처예요." });
   });
 
-  it("영상을 받아 그대로 넘겨주고, 허용되지 않은 주소는 거부한다", async () => {
-    const ok = await fetch(`${base}/api/media?url=${encodeURIComponent("https://www.youtube.com/watch?v=abc")}`, vercel);
-    expect(ok.status).toBe(200);
-    expect(ok.headers.get("content-type")).toBe("video/mp4");
-    expect(await ok.text()).toBe("FAKEVIDEO");
+  it("동시 영상 전송을 마친 뒤 임시 파일을 지우고, 허용되지 않은 주소는 거부한다", async () => {
+    const cache = path.join(tmpdir(), "editmatker-cache");
+    const before = new Set(existsSync(cache) ? readdirSync(cache) : []);
+    const media = `${base}/api/media?url=${encodeURIComponent("https://www.youtube.com/watch?v=abc")}`;
+    const [first, second] = await Promise.all([fetch(media, vercel), fetch(media, vercel)]);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("content-type")).toBe("video/mp4");
+    expect(second.status).toBe(200);
+    expect(await Promise.all([first.text(), second.text()])).toEqual(["FAKEVIDEO", "FAKEVIDEO"]);
+    await vi.waitFor(() => {
+      const created = existsSync(cache) ? readdirSync(cache).filter(name => !before.has(name)) : [];
+      expect(created).toEqual([]);
+    });
     const bad = await fetch(`${base}/api/media?url=${encodeURIComponent("https://example.com/a.mp4")}`, vercel);
     expect(bad.status).toBe(400);
   });
