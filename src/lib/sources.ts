@@ -12,7 +12,7 @@ export { resolveTopic, type TopicInfo } from "./topic";
 
 export type Provider = "YouTube" | "Reddit" | "Pornhub" | "Wikimedia Commons" | "Internet Archive" | "Pexels" | "Pixabay" | "Mixkit" | "내 영상";
 
-/** reusable: 재사용 가능한 라이선스만, any: 라이선스와 관계없이 공개된 영상 전진 */
+/** reusable: 재사용 가능한 라이선스만, any: 라이선스와 관계없이 공개된 영상 전체 */
 export type LicenseMode = "reusable" | "any";
 
 export interface SourceVideo {
@@ -26,9 +26,9 @@ export interface SourceVideo {
   reusable: boolean;
   pageUrl: string;
   mediaUrl: string;
-  /** 출처가 성인 콘텐츠로 표시한 영상 (예: Reddit NSFW 게시물, Pornhub) — 검열 비율 계산에 쓰고 받지는 않음 */
+  /** 출처가 성인 콘텐츠로 표시한 영상 (예: Reddit NSFW 게시물) — 검열 비율 계산에 쓰고 받지는 않음 */
   nsfw?: boolean;
-  /** 주제의 Commons 분류이·Wikidata 대표 영상처럼 주제와 직접 연결된 영상 (이름이 없어도 관련 있다고 봄) */
+  /** 주제의 Commons 분류·Wikidata 대표 영상처럼 주제와 직접 연결된 영상 (이름이 없어도 관련 있다고 봄) */
   trusted?: boolean;
   /** 분류·태그 등 검열에 함께 쓰는 설명 */
   tags?: string;
@@ -430,7 +430,7 @@ async function archiveQuery(q: string, limit: number, base: number, mode: Licens
 
 /**
  * 모든 출처를 함께 검색하고 관련도 순으로 정렬합니다.
- * YouTube는 로컬 도우미(`helper`)가 있을 때만, YouTube·Reddit·성인 사이트(NSFW)는 "모든 공개 영상" 모드에서만 씁니다.
+ * YouTube는 로컬 도우미(`helper`)가 있을 때만, YouTube·Reddit은 "모든 공개 영상" 모드에서만 씁니다.
  */
 /** 속도: "다시 만들기"처럼 같은 조건으로 곧바로 다시 검색하면 앞선 결과를 씁니다(오류 없이 끝난 검색만, 10분 동안). */
 const SEARCH_TTL = 10 * 60 * 1000;
