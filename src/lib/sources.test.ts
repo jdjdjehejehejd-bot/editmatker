@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildArchiveQuery, downloadSource, uploadedSource, buildCommonsQueries, inspectArchiveFiles, MAX_PUBLIC_VIDEO_URLS, normalizeLicense, normalizePublicVideoUrl, parseCommonsPage, pickArchiveFile, publicVideoSource, rankSources, REASON, resolveLicense, type SourceVideo, type TopicInfo } from "./sources";
+import { buildArchiveQuery, downloadSource, uploadedSource, buildCommonsQueries, findSources, inspectArchiveFiles, MAX_PUBLIC_VIDEO_URLS, normalizeLicense, normalizePublicVideoUrl, parseCommonsPage, pickArchiveFile, publicVideoSource, rankSources, REASON, resolveLicense, SEARCH_SITES, type SearchSite, type SourceVideo, type TopicInfo } from "./sources";
 
 const canPlayWebm = (mime: string) => mime.includes("webm");
 
@@ -284,6 +284,65 @@ describe("검색 결과 재사용", () => {
       expect(first).toBeGreaterThan(0);
       await findSources(topic, [], "reusable", null);
       expect(calls).toBe(first);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+describe("검색할 사이트 선택", () => {
+  it("검색 기능이 없는 사이트는 검색 선택지에 넣지 않는다", () => {
+    expect(SEARCH_SITES).toEqual(["auto", "YouTube", "Reddit", "Wikimedia Commons", "Internet Archive", "Mixkit"]);
+    expect(SEARCH_SITES).not.toContain("TikTok");
+    expect(SEARCH_SITES).not.toContain("X");
+    expect(SEARCH_SITES).not.toContain("Vimeo");
+    expect(SEARCH_SITES).not.toContain("Facebook");
+  });
+
+  it("선택한 사이트만 검색하고 검색 캐시는 사이트별로 분리한다", async () => {
+    const original = globalThis.fetch;
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("/api/youtube/search")) return Response.json({ entries: [{ id: "yt-site-test", title: "Site Test", duration: 20 }] });
+      if (url.includes("/api/reddit/search")) return Response.json({ data: { children: [
+        { data: { name: "t3_site", title: "Site Test", permalink: "/r/test/site/", is_video: true, secure_media: { reddit_video: { fallback_url: "https://v.redd.it/test/DASH_480.mp4", duration: 20 } } } },
+        { data: { name: "t3_shared", title: "Shared", permalink: "/r/test/shared/", url_overridden_by_dest: "https://youtu.be/shared" } },
+      ] } });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    try {
+      const topic = { query: "site-filter-test", label: "site-filter-test", englishLabel: "site-filter-test", description: null, commonsCategory: null, wikidataVideos: [], aliases: [], related: [] };
+      const helper = "https://helper.example";
+      const youtube = await findSources(topic, [], "any", helper, undefined, undefined, "YouTube");
+      expect(youtube.sources.map(source => source.provider)).toEqual(["YouTube"]);
+      expect(youtube.reports.map(report => report.provider)).toEqual(["YouTube"]);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every(url => url.includes("/api/youtube/search"))).toBe(true);
+      const afterYoutube = calls.length;
+      await findSources(topic, [], "any", helper, undefined, undefined, "YouTube");
+      expect(calls.length).toBe(afterYoutube);
+      const reddit = await findSources(topic, [], "any", helper, undefined, undefined, "Reddit");
+      expect(reddit.sources.map(source => source.provider)).toEqual(["Reddit"]);
+      expect(reddit.reports.map(report => report.provider)).toEqual(["Reddit"]);
+      expect(calls.slice(afterYoutube).every(url => url.includes("/api/reddit/search"))).toBe(true);
+      expect(calls.length).toBeGreaterThan(afterYoutube);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("공개 저장소·스톡을 고르면 해당 검색만 실행하고 소셜 검색은 하지 않는다", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("{}", { status: 200 })) as typeof fetch;
+    try {
+      for (const site of ["Wikimedia Commons", "Internet Archive", "Mixkit"] as SearchSite[]) {
+        const topic = { query: `filter-${site}`, label: `filter-${site}`, englishLabel: `filter-${site}`, description: null, commonsCategory: null, wikidataVideos: [], aliases: [], related: [] };
+        const result = await findSources(topic, [], "reusable", null, undefined, undefined, site);
+        expect(result.reports.map(report => report.provider)).toEqual([site]);
+        expect(result.sources.every(source => source.provider === site)).toBe(true);
+      }
     } finally {
       globalThis.fetch = original;
     }
