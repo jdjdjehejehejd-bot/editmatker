@@ -1,0 +1,19 @@
+# Render Blueprint — 카드 없이 쓰는 무료 웹 서비스.
+# Render 대시보드에서 New → Blueprint를 고르고 이 저장소를 연결하면 아래 설정으로 서비스가 만들어집니다.
+# 무료 플랜은 15분 동안 요청이 없으면 잠들고, 깨는 데 1분쯤 걸립니다(웹앱이 알아서 다시 시도함).
+
+services:
+  - type: web
+    name: editmatker-helper
+    runtime: docker
+    dockerfilePath: ./Dockerfile.helper
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    envVars:
+      - key: EDITMATKER_HOST
+        value: 0.0.0.0
+      - key: EDITMATKER_PORT
+        value: "10000"
+      - key: EDITMATKER_ORIGINS
+        value: https://editmatker.vercel.app

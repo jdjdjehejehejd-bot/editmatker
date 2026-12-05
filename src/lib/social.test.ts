@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { afterEach, vi } from "vitest";
-import { detectHelper, parseRedditSearch, parseYouTubeSearch, rememberHelperUrl, searchYouTube, youtubeId } from "./social";
+import { detectHelper, parseRedditSearch, parseYouTubeSearch, probeHelper, rememberHelperUrl, searchYouTube, youtubeId } from "./social";
 import { expandQueries } from "./topic";
 import { rankSources, type TopicInfo } from "./sources";
 
@@ -162,5 +162,51 @@ describe("검색 보조", () => {
     const yt = parseYouTubeSearch({ entries: [{ id: "a", title: "손흥민 하이라이트", duration: 120 }] }, helper);
     const commons = { ...yt[0], id: "commons:1", provider: "Wikimedia Commons" as const, relevance: 3, title: "Son Heung-min 2019" };
     expect(rankSources([commons, ...yt], topic)[0].provider).toBe("YouTube");
+  });
+});
+
+describe("원격 도우미 (Render 콜드 스타트)", () => {
+  const remote = "https://editmatker-helper.onrender.com";
+
+  it("재시도 끝에 연결되면 주소와 yt-dlp 버전을 돌려준다", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", async () => {
+      calls += 1;
+      if (calls < 3) throw new Error("서버를 깨우는 중");
+      return Response.json({ ok: true, ytDlp: "2099.01.01" });
+    });
+    expect(await probeHelper(remote, { attempts: 4, delayMs: 0 })).toEqual({ base: remote, ytDlp: "2099.01.01" });
+    expect(calls).toBe(3);
+  });
+
+  it("재시도를 모두 써도 응답이 없으면 포기한다", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", async () => {
+      calls += 1;
+      throw new Error("응답 없음");
+    });
+    expect(await probeHelper(remote, { attempts: 3, delayMs: 0 })).toEqual({ base: null, ytDlp: null });
+    expect(calls).toBe(3);
+  });
+
+  it("첫 확인이 실패한 원격 서버도 콜드 스타트 재시도로 찾는다", async () => {
+    let remoteCalls = 0;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).startsWith(remote)) {
+        remoteCalls += 1;
+        if (remoteCalls < 2) throw new Error("서버를 깨우는 중");
+        return Response.json({ ok: true, ytDlp: null });
+      }
+      throw new Error("도우미 없음");
+    });
+    const status = await detectHelper({ candidates: [helper, remote], wakeAttempts: 2, wakeDelayMs: 0 });
+    expect(status.base).toBe(remote);
+  });
+
+  it("사용 가능한 도우미가 없으면 빈 상태를 돌려준다", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("응답 없음");
+    });
+    expect(await detectHelper({ candidates: [remote], wakeAttempts: 1, wakeDelayMs: 0 })).toEqual({ base: null, ytDlp: null });
   });
 });

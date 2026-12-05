@@ -70,31 +70,99 @@ export function rememberedHelper(): boolean {
   }
 }
 
-/** 도우미가 켜져 있는지 확인합니다. 도우미가 이 페이지를 직접 띄운 경우와 원격 서버도 처리합니다. */
-export async function detectHelper(): Promise<HelperStatus> {
-  const candidates = new Set<string>();
-  if (servedLocally()) candidates.add(location.origin);
+function isLocalBase(base: string) {
+  try {
+    return /^(localhost|127\.0\.0\.1)$/.test(new URL(base).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** 도우미 주소 후보: 이 페이지를 띄운 서버 → 기억해 둔 주소 → 빌드에 넣은 주소(VITE_HELPER_URL) → 내 컴퓨터 */
+export function helperCandidates(): string[] {
+  const list: string[] = [];
+  if (servedLocally()) list.push(location.origin);
   const stored = storedHelper();
-  if (stored) candidates.add(stored);
+  if (stored) list.push(stored);
   const env = envHelper();
-  if (env) candidates.add(env);
-  candidates.add(DEFAULT_HELPER);
-  for (const base of candidates) {
+  if (env) list.push(env);
+  list.push(DEFAULT_HELPER);
+  return [...new Set(list)];
+}
+
+const LOCAL_TIMEOUT_MS = 1500;
+const REMOTE_TIMEOUT_MS = 5000;
+// Render 무료 플랜은 15분 idle이면 잠들고, 깨는 데 1분쯤 걸립니다. 그동안 다시 두드려 봅니다.
+const WAKE_TIMEOUT_MS = 20_000;
+const WAKE_ATTEMPTS = 3;
+const WAKE_DELAY_MS = 5000;
+
+export interface ProbeOptions {
+  timeoutMs?: number;
+  attempts?: number;
+  delayMs?: number;
+}
+
+export interface DetectOptions {
+  wakeAttempts?: number;
+  wakeDelayMs?: number;
+  /** 확인할 주소를 직접 지정합니다(기본값은 helperCandidates()). 테스트에서 씁니다. */
+  candidates?: string[];
+}
+
+function sleep(ms: number) {
+  return new Promise<void>(resolve => setTimeout(resolve, ms));
+}
+
+function rememberHelper(status: HelperStatus): HelperStatus {
+  try {
+    localStorage.setItem(REMEMBER_KEY, "1");
+  } catch {
+    /* 저장 불가 */
+  }
+  return status;
+}
+
+/**
+ * 한 도우미의 /api/health를 확인합니다. 실패하면 attempts만큼 delayMs 간격으로 다시 시도합니다.
+ * 잠든 원격 도우미는 첫 요청이 서버를 깨우는 역할을 하므로, 곧바로 포기하지 않고 몇 번 더 물어봅니다.
+ */
+export async function probeHelper(base: string, options: ProbeOptions = {}): Promise<HelperStatus> {
+  const local = isLocalBase(base);
+  const timeoutMs = options.timeoutMs ?? (local ? LOCAL_TIMEOUT_MS : REMOTE_TIMEOUT_MS);
+  const attempts = Math.max(1, options.attempts ?? 1);
+  const delayMs = options.delayMs ?? 0;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      const local = /^(localhost|127\.0\.0\.1)$/.test(new URL(base).hostname);
-      const response = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(local ? 1500 : 5000) });
+      const response = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(timeoutMs) });
       const data = await response.json();
-      if (data?.ok) {
-        try {
-          localStorage.setItem(REMEMBER_KEY, "1");
-        } catch {
-          /* 저장 불가 */
-        }
-        return { base, ytDlp: typeof data.ytDlp === "string" ? data.ytDlp : null };
-      }
+      if (data?.ok) return { base, ytDlp: typeof data.ytDlp === "string" ? data.ytDlp : null };
     } catch {
-      /* 다음 후보 */
+      /* 다음 시도 */
     }
+    if (attempt < attempts) await sleep(delayMs);
+  }
+  return { base: null, ytDlp: null };
+}
+
+/**
+ * 도우미가 켜져 있는지 확인합니다. 도우미가 이 페이지를 직접 띄운 경우와 원격 서버도 처리합니다.
+ * 먼저 후보를 한 번씩 빠르게 확인하고, 모두 실패하면 원격 후보만 잠든 서버를 깨울 시간을 더 줍니다.
+ */
+export async function detectHelper(options: DetectOptions = {}): Promise<HelperStatus> {
+  const remote: string[] = [];
+  for (const base of options.candidates ?? helperCandidates()) {
+    const status = await probeHelper(base);
+    if (status.base) return rememberHelper(status);
+    if (!isLocalBase(base)) remote.push(base);
+  }
+  for (const base of remote) {
+    const status = await probeHelper(base, {
+      timeoutMs: WAKE_TIMEOUT_MS,
+      attempts: options.wakeAttempts ?? WAKE_ATTEMPTS,
+      delayMs: options.wakeDelayMs ?? WAKE_DELAY_MS,
+    });
+    if (status.base) return rememberHelper(status);
   }
   return { base: null, ytDlp: null };
 }

@@ -190,7 +190,7 @@ https://editmatker.vercel.app 을 휴대폰 브라우저로 열면 바로 됩니
 
 ### YouTube 로컬 도우미 (PC 전용)
 
-브라우저는 보안 정책(CORS) 때문에 YouTube 영상 파일을 직접 받을 수 없습니다. 그래서 내 컴퓨터에서 작은 도우미 서버를 켜면, 도우미가 [yt-dlp](https://github.com/yt-dlp/yt-dlp)로 영상을 받아 웹앱에 넘겨 줍니다. 도우미가 없으면 YouTube 없이 Reddit 영상(소리 없는 파일)과 Commons·Internet Archive만 씁니다.
+브라우저는 보안 정책(CORS) 때문에 YouTube 영상 파일을 직접 받을 수 없습니다. 그래서 내 컴퓨터에서 작은 도우미 서버를 켜면, 도우미가 [yt-dlp](https://github.com/yt-dlp/yt-dlp)로 영상을 받아 웹앱에 넘겨 줍니다. 도우미가 없으면 YouTube 없이 Reddit 영상(소리 없는 파일)과 Commons·Internet Archive만 씁니다. PC를 켜 둘 수 없으면 아래 [Render 원격 도우미](#원격-도우미-render-카드-없이)를 쓰세요.
 
 1. yt-dlp와 ffmpeg 설치
    - macOS: `brew install yt-dlp ffmpeg`
@@ -206,6 +206,23 @@ https://editmatker.vercel.app 을 휴대폰 브라우저로 열면 바로 됩니
 3. https://editmatker.vercel.app 에서 **YouTube 연결**을 누르거나, 도우미가 띄운 http://localhost:8787 을 엽니다. 브라우저가 "로컬 네트워크 접근"을 물으면 허용하세요. Safari는 공개 사이트에서 localhost 접속을 막으므로 http://localhost:8787 을 쓰세요.
 
 도우미는 내 컴퓨터(127.0.0.1)에서만 열리고, editmatker 웹앱 주소에서 온 요청만 받으며, YouTube·Reddit 주소만 내려받습니다. 받은 영상은 임시 폴더에 2시간 동안 캐시됩니다. YouTube가 "로봇이 아닌지 확인"을 요구하면 `EDITMATKER_YTDLP_ARGS="--cookies-from-browser chrome" pnpm helper`처럼 브라우저 쿠키를 쓰게 할 수 있습니다.
+
+### 원격 도우미 (Render, 카드 없이)
+
+PC를 켜 둘 수 없을 때는 같은 도우미를 [Render](https://render.com) 무료 웹 서비스에 올리면 됩니다. 저장소에 `Dockerfile.helper`와 `render.yaml`이 있어 Blueprint로 저장소를 연결하면 서비스가 만들어집니다.
+
+1. https://render.com 에서 가입합니다(카드 입력 없이 가입 가능).
+2. **New → Blueprint** 를 고르고 이 저장소를 연결합니다. 비공개 저장소이므로 GitHub 권한 승인이 필요할 수 있습니다.
+3. 배포가 끝나면 `https://editmatker-helper.onrender.com` 같은 주소가 나옵니다. `curl https://<주소>/api/health` 가 `{"ok":true,...}` 를 돌려주면 정상입니다.
+4. Vercel 프로젝트 → **Settings → Environment Variables** 에 `VITE_HELPER_URL=https://<주소>` 를 추가하고 **Redeploy** 합니다. Vite는 빌드할 때 값을 넣으므로 재배포가 필요합니다.
+5. https://editmatker.vercel.app 에서 **YouTube 연결**을 누릅니다. 잠든 서버는 깨어나는 데 약 1분이 걸릴 수 있습니다.
+
+무료 플랜에서 알아 둘 점:
+
+- 15분 동안 요청이 없으면 잠들고, 깨어나는 데 약 1분 걸릴 수 있습니다. 웹앱은 콜드 스타트에 대비해 원격 주소를 여러 번 확인합니다.
+- 월 대역폭은 5GB, 메모리는 512MB입니다. 영상이 서버를 거쳐 가므로 대역폭이 빨리 소진될 수 있고, 긴 영상은 메모리 제한으로 실패할 수 있습니다.
+- 디스크는 임시 저장소라 재시작하면 캐시가 사라집니다.
+- YouTube가 봇 요청을 차단하면 Render의 **Environment** 에 `EDITMATKER_YTDLP_ARGS=--cookies /opt/render/cookies.txt` 를 설정하고, 쿠키 파일을 **Secret Files** 에 `/opt/render/cookies.txt` 경로로 추가하세요.
 
 ### 원격 도우미 (Oracle Cloud)
 
