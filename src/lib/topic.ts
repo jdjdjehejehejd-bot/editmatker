@@ -42,6 +42,14 @@ export function isSportsEntity(entity: any): boolean {
   return SPORTS_WORDS.test(descriptions);
 }
 
+/**
+ * 이름 있는 하나의 대상이 아니라 일반 개념인지(바다, 고양이, 노을 등): Wikidata에서 "~의 하위 개념(P279)"이 있으면 개념입니다.
+ * 사람·스포츠 대상은 개념으로 보지 않습니다.
+ */
+export function isGeneralConcept(entity: any): boolean {
+  return Boolean(entity?.claims?.P279?.length) && !isPersonEntity(entity) && !isSportsEntity(entity);
+}
+
 export interface SearchQuery {
   q: string;
   /** 1이면 주제 그대로, 낮을수록 넓힌 검색어 (관련도 점수에 반영) */
@@ -222,10 +230,15 @@ async function resolveTopicOnce(query: string, signal: AbortSignal | undefined, 
       (entity?.claims?.[property] ?? []).map((claim: any) => claim?.mainsnak?.datavalue?.value).filter((value: unknown): value is string => typeof value === "string");
     const label = entity?.labels?.ko?.value ?? query;
     const englishLabel = entity?.labels?.en?.value ?? null;
-    const [fromClaims, similar] = await Promise.all([
-      optional(relatedLabels(pickRelatedIds(entity), signal), [], signal),
-      optional(similarArticles(entity?.sitelinks?.enwiki?.title ?? null, signal), [], signal),
-    ]);
+    // 바다·고양이·노을 같은 일반 개념은 "비슷한 문서"·상위 개념이 엉뚱한 검색어가 되므로(바다 → 노을) 관련 주제를 쓰지 않습니다.
+    // 관련 주제는 사람·팀·그룹·작품처럼 이름 있는 대상에만 (소속 팀·멤버·종목 등).
+    const general = isGeneralConcept(entity);
+    const [fromClaims, similar] = general
+      ? [[], []]
+      : await Promise.all([
+          optional(relatedLabels(pickRelatedIds(entity), signal), [], signal),
+          optional(similarArticles(entity?.sitelinks?.enwiki?.title ?? null, signal), [], signal),
+        ]);
     const names = [query, label, englishLabel].filter((v): v is string => Boolean(v)).map(n => n.toLowerCase());
     const related = [...new Set([...fromClaims, ...similar])].filter(r => !names.includes(r.toLowerCase())).slice(0, MAX_RELATED);
     const topic: TopicInfo = {
