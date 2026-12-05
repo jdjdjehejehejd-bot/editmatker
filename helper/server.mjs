@@ -57,7 +57,7 @@ const ORIGIN_PATTERNS = [
 ];
 
 export function isAllowedOrigin(origin) {
-  return Boolean(origin) && (EXTRA_ORIGINS.includes(origin) || ORIGIN_PATTERNS.some(re => re.test(origin)));
+  return Boolean(origin) && (EXTRA_ORIGINS.includes(origin) || ORIGIN_PATTERNS.some(rе => rе.test(origin)));
 }
 
 const PUBLIC_VIDEO_HOSTS = new Set([
@@ -244,8 +244,7 @@ async function searchYouTube(query, limit) {
   }));
 }
 
-// 성인 사이트: 검색 결과 페이지도 yt-dlp가 읽습니다. Pornhub는 브라우저 없이 직접 요청하면
-// 차단되는 경우가 있어, 실제 영상 받기와 같은 경로(yt-dlp)로 검색합니다.
+// 성인 사이트: 검색 결과 페이지를 먼저 직접 읽고(1~3초), 막히면 영상 받기와 같은 경로(yt-dlp)로 넘어갑니다.
 const ORIENTATION_WORDS = ["gay", "lesbian", "trans", "transgender", "shemale", "bisexual", "sissy"];
 
 /** 검색어가 제목에 들어 있는 결과를 앞세우고, 원치 않는 성별·지향 단어가 있는 결과는 뒤로 밀어냅니다. */
@@ -264,7 +263,19 @@ export function rankAdultResults(entries, query) {
 }
 
 async function searchPornhub(query) {
-  const out = await run(["--flat-playlist", "--dump-single-json", "--no-warnings", `https://www.pornhub.com/video/search?search=${encodeURIComponent(query)}`], 30_000, { includeAuth: false });
+  // 빠른 길: 검색 결과 페이지를 직접 읽어 옵니다(보통 1~3초). 실패했을 때만 느린 yt-dlp 검색으로 넘어갑니다.
+  try {
+    const fast = await Promise.race([
+      searchSite("https://www.pornhub.com/", query),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("시간 초과")), 12_000)),
+    ]);
+    const entries = (fast?.entries ?? []).filter(entry => entry && typeof entry.url === "string");
+    if (entries.length) return { entries, scanned: fast.scanned || 1 };
+    console.error("[pornhub]", JSON.stringify({ stage: "html", entries: 0 }));
+  } catch (error) {
+    console.error("[pornhub]", JSON.stringify({ stage: "html", error: String(error?.message ?? error).slice(0, 80) }));
+  }
+  const out = await run(["--flat-playlist", "--dump-single-json", "--no-warnings", `https://www.pornhub.com/video/search?search=${encodeURIComponent(query)}`], 25_000, { includeAuth: false });
   const data = JSON.parse(out);
   const entries = [];
   for (const entry of (data.entries ?? [])) {
