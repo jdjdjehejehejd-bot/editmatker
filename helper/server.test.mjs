@@ -1,16 +1,18 @@
-import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // 실제 네트워크 없이 도우미를 시험하기 위한 가짜 yt-dlp
 const dir = mkdtempSync(path.join(tmpdir(), "editmatker-helper-"));
 const fake = path.join(dir, "yt-dlp");
+const versionCalls = path.join(dir, "version-calls.txt");
+writeFileSync(versionCalls, "");
 writeFileSync(
   fake,
   `#!/usr/bin/env node
 const args = process.argv.slice(2);
-if (args.includes("--version")) { console.log("2099.01.01"); process.exit(0); }
+if (args.includes("--version")) { require("fs").appendFileSync(${JSON.stringify(versionCalls)}, "x"); console.log("2099.01.01"); process.exit(0); }
 if (args.includes("--dump-single-json")) {
   console.log(JSON.stringify({ entries: [{ id: "abc", title: "Clip", channel: "Ch", duration: 42, thumbnails: [{ url: "t.jpg", width: 10 }] }] }));
   process.exit(0);
@@ -54,10 +56,21 @@ describe("로컬 도우미", () => {
     expect(helper.isAllowedMediaUrl("file:///etc/passwd")).toBe(false);
   });
 
-  it("상태 확인에 yt-dlp 버전과 CORS 헤더를 돌려준다", async () => {
-    const response = await fetch(`${base}/api/health`, vercel);
-    expect(response.headers.get("access-control-allow-origin")).toBe("https://editmatker.vercel.app");
-    expect(await response.json()).toMatchObject({ ok: true, ytDlp: "2099.01.01" });
+  it("상태 확인은 캐시된 버전을 돌려주고 /tmp 사용량과 응답 시간을 기록한다", async () => {
+    const logs = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const response = await fetch(`${base}/api/health`, vercel);
+      expect(response.headers.get("access-control-allow-origin")).toBe("https://editmatker.vercel.app");
+      expect(await response.json()).toMatchObject({ ok: true, ytDlp: "2099.01.01" });
+      expect(readFileSync(versionCalls, "utf8")).toHaveLength(1);
+
+      const repeated = await fetch(`${base}/api/health`, vercel);
+      expect(await repeated.json()).toMatchObject({ ok: true, ytDlp: "2099.01.01" });
+      expect(readFileSync(versionCalls, "utf8")).toHaveLength(1);
+      expect(logs.mock.calls.some(([line]) => String(line).startsWith("[health]") && String(line).includes("duration_ms=") && String(line).includes("tmp_used_bytes=") && String(line).includes("tmp_total_bytes="))).toBe(true);
+    } finally {
+      logs.mockRestore();
+    }
   });
 
   it("다른 사이트의 요청은 거부한다", async () => {

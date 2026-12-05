@@ -17,7 +17,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, statfs } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -97,6 +97,8 @@ async function ytdlpVersion() {
     return null;
   }
 }
+
+const cachedYtdlpVersion = ytdlpVersion();
 
 async function searchYouTube(query, limit) {
   const out = await run(["--flat-playlist", "--dump-single-json", "--no-warnings", `ytsearch${limit}:${query}`], 30_000);
@@ -221,7 +223,18 @@ export function createHelperServer() {
 
     try {
       if (url.pathname === "/api/health") {
-        const version = await ytdlpVersion();
+        const healthStarted = performance.now();
+        const [version, tmpUsage] = await Promise.all([
+          cachedYtdlpVersion,
+          statfs(tmpdir()).then(fs => ({
+            usedBytes: (fs.blocks - fs.bfree) * fs.bsize,
+            totalBytes: fs.blocks * fs.bsize,
+          })).catch(() => null),
+        ]);
+        res.once("finish", () => {
+          const durationMs = Math.round(performance.now() - healthStarted);
+          console.log(`[health] duration_ms=${durationMs} tmp_used_bytes=${tmpUsage?.usedBytes ?? "unknown"} tmp_total_bytes=${tmpUsage?.totalBytes ?? "unknown"}`);
+        });
         return sendJson(res, 200, { ok: true, ytDlp: version, ffmpeg: hasFfmpeg, cookies: USE_COOKIES });
       }
       if (url.pathname === "/api/youtube/search" || url.pathname === "/api/reddit/search") {
@@ -263,7 +276,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   await mkdir(CACHE_DIR, { recursive: true });
   await cleanCache();
   setInterval(cleanCache, 10 * 60_000).unref();
-  const version = await ytdlpVersion();
+  const version = await cachedYtdlpVersion;
   createHelperServer().listen(PORT, HOST, () => {
     const where = HOST === "127.0.0.1" ? `http://localhost:${PORT}` : `http://${HOST}:${PORT}`;
     console.log(`editmatker 도우미: ${where}`);
