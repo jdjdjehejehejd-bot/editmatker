@@ -49,11 +49,11 @@ const SOURCE_COLORS = ["#ff7a59", "#4cc2ff", "#7ee08a", "#ffd166", "#b98cff", "#
 
 type PanelTab = "source" | "style" | "text" | "music" | "settings";
 const TABS: { id: PanelTab; label: string }[] = [
-  { id: "source", label: "소스" },
+  { id: "source", label: "만들기" },
   { id: "style", label: "스타일" },
-  { id: "text", label: "텍스트" },
+  { id: "text", label: "자막·글자" },
   { id: "music", label: "음악" },
-  { id: "settings", label: "설정" },
+  { id: "settings", label: "고급" },
 ];
 
 const SECTION_LABEL = { intro: "인트로", drop: "드롭", outro: "아웃트로" } as const;
@@ -502,55 +502,58 @@ export default function App() {
           <div className="panel-body">
             {/* 탭을 바꿔도 입력칸이 사라지지 않게 모두 두고 숨기기만 합니다(입력칸 참조를 만들기 버튼이 읽음). */}
             <div className="pane" hidden={tab !== "source"}>
-              <div className="presets" aria-label="프리셋">
-                <button type="button" className="preset add" onClick={savePreset} disabled={!topic.trim()} title="지금 입력을 프리셋으로 저장">
-                  ＋ 저장
-                </button>
-                {[...presets, ...BUILTIN_PRESETS].map(preset => (
-                  <span key={preset.id} className={`preset ${matchesPreset(preset, currentSettings) ? "on" : ""}`}>
-                    <button type="button" onClick={() => applyPreset(preset)} title={`${preset.topic} · ${preset.features || "특징 없음"}`}>
-                      {preset.name}
-                    </button>
-                    {!preset.builtin && (
-                      <button type="button" className="x" aria-label={`${preset.name} 프리셋 지우기`} onClick={() => removePreset(preset.id)}>
-                        ×
-                      </button>
-                    )}
-                  </span>
-                ))}
+              <div className="pane-title">
+                <h1>어떤 영상을 만들까요?</h1>
+                <p>주제, 영상 또는 느낌 하나로 시작해요.</p>
               </div>
+              <section className="input-group" aria-labelledby="idea-heading">
+                <div className="group-heading"><span>1</span><h2 id="idea-heading">주제와 느낌</h2></div>
+                <label className="field">
+                  <span className="label">주제</span>
+                  <input
+                    ref={topicRef}
+                    className="input"
+                    value={topic}
+                    onChange={e => {
+                      setTopic(e.target.value);
+                      setStartHint(null);
+                    }}
+                    placeholder="예: 손흥민 하이라이트"
+                    maxLength={200}
+                    onKeyDown={e => e.key === "Enter" && !e.nativeEvent.isComposing && start()}
+                  />
+                </label>
+                {topicSpecs.length > 1 || topicSpecs.some(spec => spec.weight !== 1) ? (
+                  <div className="chips" aria-label="주제 비중">
+                    {topicSpecs.map(spec => (
+                      <span key={spec.term} className={isTextAllowed(spec.term) ? "" : "blocked"}>
+                        {spec.term}
+                        <b>{Math.round((spec.weight / topicWeightSum) * 100)}%</b>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <label className="field">
+                  <span className="label">원하는 느낌 <em className="optional">선택</em></span>
+                  <textarea ref={featuresRef} className="input" value={features} onChange={e => setFeatures(e.target.value)} rows={2} maxLength={300} placeholder="예: 웅장하게, 빠른 컷" />
+                </label>
+                <details className="simple-fold">
+                  <summary>예시와 저장된 설정</summary>
+                  <p className="hint">여러 주제는 쉼표로 구분해요. <code>3:케인:</code>처럼 비중도 정할 수 있어요.</p>
+                  <div className="presets" aria-label="프리셋">
+                    <button type="button" className="preset add" onClick={savePreset} disabled={!topic.trim()} title="지금 입력을 프리셋으로 저장">＋ 현재 설정 저장</button>
+                    {[...presets, ...BUILTIN_PRESETS].map(preset => (
+                      <span key={preset.id} className={`preset ${matchesPreset(preset, currentSettings) ? "on" : ""}`}>
+                        <button type="button" onClick={() => applyPreset(preset)} title={`${preset.topic} · ${preset.features || "특징 없음"}`}>{preset.name}</button>
+                        {!preset.builtin && <button type="button" className="x" aria-label={`${preset.name} 프리셋 지우기`} onClick={() => removePreset(preset.id)}>×</button>}
+                      </span>
+                    ))}
+                  </div>
+                </details>
+              </section>
 
-              <label className="field">
-                <span className="label">주제</span>
-                <input
-                  ref={topicRef}
-                  className="input"
-                  value={topic}
-                  onChange={e => {
-                    setTopic(e.target.value);
-                    setStartHint(null);
-                  }}
-                  placeholder="예: 손흥민, 3:케인:, 토트넘"
-                  maxLength={200}
-                  onKeyDown={e => e.key === "Enter" && !e.nativeEvent.isComposing && start()}
-                />
-                <small className="hint">
-                  쉼표로 여러 주제를 섞을 수 있어요 · <code>3:케인:</code>은 3배 비중 · 비워 두면 특징·분위기나 올린 영상을 보고 골라요
-                </small>
-              </label>
-              {topicSpecs.length > 1 || topicSpecs.some(spec => spec.weight !== 1) ? (
-                <div className="chips" aria-label="주제 비중">
-                  {topicSpecs.map(spec => (
-                    <span key={spec.term} className={isTextAllowed(spec.term) ? "" : "blocked"}>
-                      {spec.term}
-                      <b>{Math.round((spec.weight / topicWeightSum) * 100)}%</b>
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-
-              <div className="field">
-                <span className="label">미디어</span>
+              <section className="input-group" aria-labelledby="video-heading">
+                <div className="group-heading"><span>2</span><h2 id="video-heading">내 영상 추가</h2><em>선택</em></div>
                 <FilePick
                   accept="video/*"
                   multiple
@@ -560,51 +563,60 @@ export default function App() {
                   weightOf={weightOf}
                   onWeight={(file, weight) => setUploadWeights(current => ({ ...current, [uploadKey(file)]: weight }))}
                   shares={uploadShares(uploadFiles.map(weightOf), !uploadsOnly && (topicSpecs.length || needsTopicGuess) ? sourceCount : 0)}
-                  label="영상 가져오기"
+                  label="영상 파일 선택"
                   drop
-                  hint={`편집할 영상을 직접 올려요 (최대 ${MAX_UPLOADS}개) — 파일마다 ×1~×5로 비중을 정할 수 있고, 주제를 비우면 영상을 보고 비슷한 주제를 골라 섞어요`}
+                  hint={`직접 고르기 · 최대 ${MAX_UPLOADS}개`}
                 />
                 {uploadFiles.length > 0 && (
                   <label className="toggle">
                     <input type="checkbox" checked={uploadsOnly} onChange={e => setUploadsOnly(e.target.checked)} />
-                    <span>영상 찾지 않고 올린 영상만 편집{topic.trim() ? " (주제는 제목·스타일에만 써요)" : " (고른 주제는 제목·스타일에만 써요)"}</span>
+                    <span>올린 영상만 사용하기</span>
                   </label>
                 )}
-              </div>
+              </section>
 
-              <label className="field">
-                <span className="label">특징 · 분위기</span>
-                <textarea ref={featuresRef} className="input" value={features} onChange={e => setFeatures(e.target.value)} rows={2} maxLength={300} placeholder="예: 웅장하고 시네마틱하게, 슬로우모션, 따뜻한 색감" />
-              </label>
-
-              <div className="field">
-                <span className="label">길이</span>
-                <Segmented options={[15, 30, 45, 60]} value={seconds} onChange={setSeconds} format={v => `${v}초`} />
-              </div>
-              <div className="field">
-                <span className="label">화면 비율</span>
-                <Segmented options={["9:16", "16:9", "1:1"] as Aspect[]} value={aspect} onChange={setAspect} format={a => ASPECT_LABEL[a]} />
-                <Segmented options={["auto", "fill", "fit"] as Framing[]} value={framing} onChange={setFraming} format={mode => FRAMING_LABEL[mode]} />
-                <small className="hint">
-                  {framing === "auto" ? "많이 잘리는 영상은 덜 자르고 빈 곳은 흐린 배경으로 채워요" : framing === "fill" ? "화면을 꽉 채우고 넘치는 부분은 잘라요(주인공을 따라감)" : "원본을 자르지 않고 다 보여 줘요"}
-                </small>
-              </div>
-              {uploadFiles.length > 0 && (uploadsOnly || !topic.trim()) ? (
+              <section className="input-group" aria-labelledby="format-heading">
+                <div className="group-heading"><span>3</span><h2 id="format-heading">영상 크기와 길이</h2></div>
                 <div className="field">
-                  <span className="label">영상 수</span>
-                  <small className="hint">올린 영상 {uploadFiles.length}개만 써요</small>
+                  <span className="label">길이</span>
+                  <Segmented options={[15, 30, 45, 60]} value={seconds} onChange={setSeconds} format={v => `${v}초`} />
                 </div>
-              ) : (
-                <label className="field">
-                  <span className="label">
-                    영상 수 <b>{uploadFiles.length ? `찾을 영상 ${sourceCount}개 + 올린 영상 ${uploadFiles.length}개` : `${sourceCount}개`}</b>
-                  </span>
-                  <input className="range" type="range" min={2} max={LIMITS.maxSources} value={sourceCount} onChange={e => setSourceCount(Number(e.target.value))} style={{ "--fill": `${((sourceCount - 2) / (LIMITS.maxSources - 2)) * 100}%` } as CSSProperties} />
-                </label>
-              )}
+                <div className="field">
+                  <span className="label">화면 비율</span>
+                  <Segmented options={["9:16", "16:9", "1:1"] as Aspect[]} value={aspect} onChange={setAspect} format={a => ASPECT_LABEL[a]} />
+                </div>
+                <details className="fold output-options">
+                  <summary>화면 채우기 · 영상 수 <small>자세히</small></summary>
+                  <div className="field">
+                  <span className="label">화면 채우기</span>
+                  <Segmented options={["auto", "fill", "fit"] as Framing[]} value={framing} onChange={setFraming} format={mode => FRAMING_LABEL[mode]} />
+                  <small className="hint">
+                    {framing === "auto" ? "장면에 맞춰 자동으로 채워요." : framing === "fill" ? "화면을 채우고 넘치는 부분은 잘라요." : "원본 전체를 보여 줘요."}
+                  </small>
+                </div>
+                {uploadFiles.length > 0 && (uploadsOnly || !topic.trim()) ? (
+                  <div className="field">
+                    <span className="label">영상 수</span>
+                    <small className="hint">올린 영상 {uploadFiles.length}개만 써요</small>
+                  </div>
+                ) : (
+                  <label className="field">
+                    <span className="label">
+                      찾을 영상 수 <b>{uploadFiles.length ? `${sourceCount}개 + 올린 영상 ${uploadFiles.length}개` : `${sourceCount}개`}</b>
+                    </span>
+                    <input className="range" type="range" min={2} max={LIMITS.maxSources} value={sourceCount} onChange={e => setSourceCount(Number(e.target.value))} style={{ "--fill": `${((sourceCount - 2) / (LIMITS.maxSources - 2)) * 100}%` } as CSSProperties} />
+                  </label>
+                )}
+              </details>
+              </section>
             </div>
 
             <div className="pane" hidden={tab !== "style"}>
+              <div className="pane-title">
+                <span className="step-tag">선택 설정</span>
+                <h1>편집 분위기를 정해요</h1>
+                <p>자동 설정을 그대로 쓰거나 직접 바꿔요.</p>
+              </div>
               <div className="pane-head">
                 <div>
                   <strong>{preview.label}</strong>
@@ -619,10 +631,10 @@ export default function App() {
               <small className="hint">
                 {autoStyle.matched?.length ? (
                   <>
-                    특징에서 읽은 말: <b>{autoStyle.matched.join(" · ")}</b> — 비워 둔 항목은 이걸로 정해요
+                    입력한 느낌: <b>{autoStyle.matched.join(" · ")}</b>
                   </>
                 ) : (
-                  "특징·분위기 칸에 \"웅장하게, 빠른 컷, 흑백, 슬로모션 없이\"처럼 쓰면 아래 항목이 자동으로 정해져요"
+                  "만들기에서 원하는 느낌을 적으면 자동으로 반영돼요."
                 )}
               </small>
               <div className="grid2">
@@ -704,6 +716,11 @@ export default function App() {
             </div>
 
             <div className="pane" hidden={tab !== "text"}>
+              <div className="pane-title">
+                <span className="step-tag">선택 설정</span>
+                <h1>자막과 제목을 넣어요</h1>
+                <p>영상에 넣을 글자를 정해요.</p>
+              </div>
               <label className="toggle">
                 <input type="checkbox" checked={overlay.showTitle} onChange={e => patchOverlay({ showTitle: e.target.checked })} />
                 <span>시작 부분에 제목 넣기</span>
@@ -793,6 +810,11 @@ export default function App() {
             </div>
 
             <div className="pane" hidden={tab !== "music"}>
+              <div className="pane-title">
+                <span className="step-tag">선택 설정</span>
+                <h1>배경음악을 골라요</h1>
+                <p>자동 음악을 쓰거나 내 음악을 선택해요.</p>
+              </div>
               <div className="field">
                 <span className="label">배경음악</span>
                 <Segmented options={["synth", "free"]} value={freeMusic ? "free" : "synth"} onChange={value => setFreeMusic(value === "free")} format={value => (value === "free" ? "무료 음악 찾기" : "자동 작곡")} />
@@ -805,7 +827,7 @@ export default function App() {
                 </select>
                 {freeMusic && !musicFile && (
                   <small className="hint">
-                    Jamendo·Freesound·ccMixter 등(Openverse)에서 편집해도 되는 CC 음악을 위 스타일로 찾아 박자에 맞춰요.{!overlay.showCredits ? " CC BY 곡은 출처 표기가 조건이라 끝 출처를 켜 두세요." : ""}
+                    편집 가능한 CC 음악을 찾아요.{!overlay.showCredits ? " CC BY 음악은 출처 표기가 필요해요." : ""}
                   </small>
                 )}
               </div>
@@ -816,6 +838,11 @@ export default function App() {
             </div>
 
             <div className="pane" hidden={tab !== "settings"}>
+              <div className="pane-title">
+                <span className="step-tag">필요할 때만</span>
+                <h1>고급 설정</h1>
+                <p>참고 영상과 사용 허가를 설정해요.</p>
+              </div>
               <div className="field">
                 <span className="label">참고 에딧 · 스타일 배우기</span>
                 <label className="toggle">
@@ -830,8 +857,8 @@ export default function App() {
                 <Segmented options={["any", "reusable"] as LicenseMode[]} value={licenseMode} onChange={setLicenseMode} format={mode => (mode === "any" ? "모든 공개 영상" : "재사용 가능만")} />
                 <small className="hint">
                   {licenseMode === "any"
-                    ? `${isMobile ? "Reddit" : "YouTube·Reddit"} 위주로 찾고 스톡 영상(Pexels·Pixabay·Mixkit)도 써요. 공개적으로 올리려면 원작자 허락이 필요할 수 있어요.`
-                    : "Public domain · CC0 · CC BY · CC BY-SA 영상과 무료 스톡 영상(Pexels·Pixabay·Mixkit)만 써서 자유롭게 공유할 수 있어요."}
+                    ? "공개 영상도 게시 전 원작자 허락이 필요할 수 있어요."
+                    : "재사용 가능한 영상을 찾아요. 각 영상의 출처 표시 등 조건을 확인하세요."}
                 </small>
               </div>
 
@@ -880,18 +907,22 @@ export default function App() {
                 <small className="hint">키는 이 기기에만 저장돼요. 비워 두면 서버에 설정된 키(있으면)를 써요.</small>
               </details>
 
+              <details className="fold safety-details">
+                <summary>저작권 · 안전 · 처리 안내 <small>자세히</small></summary>
               <div className="notes">
                 <p>
-                  영상은 YouTube·Reddit(모든 공개 영상 모드), Wikimedia Commons·Internet Archive, 스톡 영상(Pexels·Pixabay·Mixkit)에서 가져오며, 제목·설명에 주제 이름이 나오는 영상만 씁니다. 직접 올린 영상도 쓸 수 있어요. 영상 끝에 출처 크레딧이 자동으로 들어갑니다. <b>모든 공개 영상</b>은 재사용 허가가 없는 영상도 쓰므로 공개적으로 올리기 전에 원작자 허락이 필요한지 확인하세요. 자유롭게 공유하려면 <b>재사용 가능만</b>을 고르세요.
+                  <b>저작권</b> 공개 영상도 재사용 허가가 필요할 수 있어요. 게시 전 원작자 허락과 각 영상의 라이선스·출처 표시 조건을 확인하세요.
                 </p>
-                <p>검열: 입력·검색어·영상 제목·채널·분류에서 부적절한 단어를 걸러내고, 영상마다 장면 10개를 기기 안의 NSFW.js 모델로 검사합니다. 자동 검사라 완벽하지 않을 수 있어요.</p>
-                <p>모든 처리는 브라우저 안에서 이루어지며 만든 영상과 올린 영상은 서버로 업로드되지 않습니다.</p>
+                <p><b>안전 검사</b> 검색어와 영상 장면을 자동 검사하지만 완벽하지 않을 수 있어요.</p>
+                <p><b>처리</b> 편집은 브라우저에서 이루어져요. 직접 올린 영상과 완성된 영상은 서버에 업로드하지 않아요.</p>
               </div>
+              </details>
             </div>
           </div>
 
           <div className="panel-foot">
             {blockedInput && <p className="msg error blocked">🚫 {blockedInput}</p>}
+            {!blockedInput && !working && <small className="start-help">{seconds}초 · {ASPECT_LABEL[aspect]} · {musicSummary}</small>}
             {createButton}
             {startHint && !working && (
               <p className="msg hint-msg" role="alert">
