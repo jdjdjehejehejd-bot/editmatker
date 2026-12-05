@@ -67,10 +67,19 @@ const PUBLIC_VIDEO_HOSTS = new Set([
   "facebook.com", "www.facebook.com", "m.facebook.com", "fb.watch",
 ]);
 
+// 성인 사이트는 개별 영상 페이지(viewkey)만 받습니다. 검색으로 찾은 주소를 yt-dlp에 넘길 때 씁니다.
+const ADULT_VIDEO_HOSTS = new Set(["pornhub.com", "www.pornhub.com", "pornhub.net", "www.pornhub.net"]);
+
 /** TikTok·X·Vimeo·Facebook의 공개 동영상 페이지만 통과시킵니다. */
 export function isPublicExternalVideoUrl(url) {
   const host = url.hostname.toLowerCase();
-  if (!PUBLIC_VIDEO_HOSTS.has(host) || url.hash) return false;
+  if (url.hash) return false;
+  if (ADULT_VIDEO_HOSTS.has(host)) {
+    if (!/^\/view_video\.php$/.test(url.pathname)) return false;
+    const keys = url.searchParams.getAll("viewkey");
+    return keys.length === 1 && /^[A-Za-z0-9_-]{6,24}$/.test(keys[0]) && [...url.searchParams.keys()].every(key => key === "viewkey");
+  }
+  if (!PUBLIC_VIDEO_HOSTS.has(host)) return false;
   const path = url.pathname;
   if (["tiktok.com", "www.tiktok.com", "m.tiktok.com"].includes(host)) return /^\/@[^/]+\/video\/\d+\/?$/.test(path) && !url.search;
   if (["vm.tiktok.com", "vt.tiktok.com"].includes(host) || host === "fb.watch") return /^\/[A-Za-z0-9_-]+\/?$/.test(path) && !url.search;
