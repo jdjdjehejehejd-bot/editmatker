@@ -25,13 +25,19 @@ function helperMediaUrl(helper: string, pageUrl: string) {
   return `${helper.replace(/\/+$/, "")}/api/media?url=${encodeURIComponent(pageUrl)}`;
 }
 
+/** www와 성인 사이트 미러(.net ↔ .com)를 같은 사이트로 봅니다. */
+function sameSite(a: URL, b: URL) {
+  const key = (url: URL) => url.hostname.toLowerCase().replace(/^www\./, "").replace(/^pornhub\.net$/, "pornhub.com");
+  return a.protocol === "https:" && b.protocol === "https:" && key(a) === key(b);
+}
+
 function websiteSource(entry: any, helper: string, siteUrl: string): SourceVideo | null {
   if (typeof entry?.url !== "string" || typeof entry?.pageUrl !== "string") return null;
   const media = entry.url;
   try {
     const mediaUrl = new URL(media);
     const pageUrl = new URL(entry.pageUrl);
-    if (mediaUrl.protocol !== "https:" || mediaUrl.username || mediaUrl.password || mediaUrl.port || mediaUrl.hash || pageUrl.protocol !== "https:" || pageUrl.origin !== new URL(siteUrl).origin) return null;
+    if (mediaUrl.protocol !== "https:" || mediaUrl.username || mediaUrl.password || mediaUrl.port || mediaUrl.hash || !sameSite(pageUrl, new URL(siteUrl))) return null;
     const title = String(entry.title || mediaUrl.pathname.split("/").filter(Boolean).at(-1) || "웹사이트 영상").slice(0, 240);
     return {
       id: `website:${String(entry.id || media).slice(0, 120)}`,
