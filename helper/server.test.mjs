@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -56,6 +56,20 @@ describe("로컬 도우미", () => {
     expect(helper.isAllowedMediaUrl("file:///etc/passwd")).toBe(false);
   });
 
+  it("임시 디렉터리의 할당 블록을 합산하고 링크를 중복 계산하지 않는다", async () => {
+    const root = path.join(dir, "usage-test");
+    const nested = path.join(root, "nested");
+    const file = path.join(nested, "file");
+    const symbolic = path.join(nested, "symbolic");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(file, Buffer.alloc(8192, 1));
+    linkSync(file, path.join(root, "hardlink"));
+    symlinkSync(dir, symbolic, "dir");
+    const expected = [root, nested, file, symbolic].reduce((sum, entry) => sum + lstatSync(entry).blocks * 512, 0);
+    expect(await helper.measureTmpUsage(root)).toEqual({ allocatedBytes: expected, errors: 0 });
+    expect((await helper.measureTmpUsage(path.join(dir, "missing"))).errors).toBe(1);
+  });
+
   it("상태 확인은 캐시된 버전을 돌려주고 /tmp 사용량과 응답 시간을 기록한다", async () => {
     const logs = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
@@ -67,7 +81,7 @@ describe("로컬 도우미", () => {
       const repeated = await fetch(`${base}/api/health`, vercel);
       expect(await repeated.json()).toMatchObject({ ok: true, ytDlp: "2099.01.01" });
       expect(readFileSync(versionCalls, "utf8")).toHaveLength(1);
-      expect(logs.mock.calls.some(([line]) => String(line).startsWith("[health]") && String(line).includes("duration_ms=") && String(line).includes("tmp_used_bytes=") && String(line).includes("tmp_total_bytes="))).toBe(true);
+      expect(logs.mock.calls.some(([line]) => String(line).startsWith("[health]") && String(line).includes("duration_ms=") && String(line).includes("tmp_dir_allocated_bytes=") && String(line).includes("tmp_scan_errors="))).toBe(true);
     } finally {
       logs.mockRestore();
     }

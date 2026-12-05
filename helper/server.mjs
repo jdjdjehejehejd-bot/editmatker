@@ -17,7 +17,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, readdir, rm, stat, statfs } from "node:fs/promises";
+import { lstat, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -99,6 +99,45 @@ async function ytdlpVersion() {
 }
 
 const cachedYtdlpVersion = ytdlpVersion();
+
+// statfs는 공유 파일시스템 전체를 보여 줄 수 있으므로 디렉터리의 할당 블록을 합산한다.
+// 심볼릭 링크는 따라가지 않으며, 사라졌거나 읽을 수 없는 항목은 오류 수로 표시한다.
+export async function measureTmpUsage(root) {
+  const pending = [root];
+  const seen = new Set();
+  let allocatedBytes = 0;
+  let errors = 0;
+  while (pending.length) {
+    const entry = pending.pop();
+    try {
+      const info = await lstat(entry);
+      const key = `${info.dev}:${info.ino}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (Number.isFinite(info.blocks)) allocatedBytes += info.blocks * 512;
+      else errors++;
+      if (info.isDirectory()) {
+        for (const name of await readdir(entry)) pending.push(path.join(entry, name));
+      }
+    } catch {
+      errors++;
+    }
+  }
+  return { allocatedBytes, errors };
+}
+
+let tmpSample = null;
+let tmpScanRunning = false;
+let nextTmpScan = 0;
+function sampleTmpUsage() {
+  if (tmpScanRunning || Date.now() < nextTmpScan) return;
+  tmpScanRunning = true;
+  nextTmpScan = Date.now() + 60_000;
+  void measureTmpUsage(tmpdir()).then(sample => {
+    tmpSample = sample;
+    console.log(`[tmp] dir_allocated_bytes=${sample.allocatedBytes} scan_errors=${sample.errors}`);
+  }).finally(() => { tmpScanRunning = false; });
+}
 
 async function searchYouTube(query, limit) {
   const out = await run(["--flat-playlist", "--dump-single-json", "--no-warnings", `ytsearch${limit}:${query}`], 30_000);
@@ -224,16 +263,11 @@ export function createHelperServer() {
     try {
       if (url.pathname === "/api/health") {
         const healthStarted = performance.now();
-        const [version, tmpUsage] = await Promise.all([
-          cachedYtdlpVersion,
-          statfs(tmpdir()).then(fs => ({
-            usedBytes: (fs.blocks - fs.bfree) * fs.bsize,
-            totalBytes: fs.blocks * fs.bsize,
-          })).catch(() => null),
-        ]);
+        sampleTmpUsage();
+        const version = await cachedYtdlpVersion;
         res.once("finish", () => {
           const durationMs = Math.round(performance.now() - healthStarted);
-          console.log(`[health] duration_ms=${durationMs} tmp_used_bytes=${tmpUsage?.usedBytes ?? "unknown"} tmp_total_bytes=${tmpUsage?.totalBytes ?? "unknown"}`);
+          console.log(`[health] duration_ms=${durationMs} tmp_dir_allocated_bytes=${tmpSample?.allocatedBytes ?? "unknown"} tmp_scan_errors=${tmpSample?.errors ?? "unknown"}`);
         });
         return sendJson(res, 200, { ok: true, ytDlp: version, ffmpeg: hasFfmpeg, cookies: USE_COOKIES });
       }
