@@ -11,6 +11,12 @@ const PAGE_TIMEOUT_MS = 10_000;
 const SEARCH_TIMEOUT_MS = 25_000;
 const VIDEO_EXT = /\.(?:mp4|m4v|mov|webm|ogv)(?:$|[?#])/i;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+// 성인 사이트 중 검색 결과를 직접 읽어 올 수 있는 곳. Pornhub는 영상 주소가 스크립트로만
+// 만들어져서 크롤링으로는 하나도 못 찾습니다. 그래서 검색 결과 HTML을 파싱합니다.
+const PORNHUB_HOSTS = new Set(["pornhub.com", "www.pornhub.com", "pornhub.net", "www.pornhub.net"]);
+const PORNHUB_ORIGIN = "https://www.pornhub.com";
+// 검색어에 없는데 성별·지향이 특정된 결과가 섞이면 사용자가 찾은 주제와 달라집니다.
+const ORIENTATION_WORDS = ["gay", "lesbian", "trans", "transgender", "shemale", "bisexual", "sissy"];
 
 export function isSafeWebsiteUrl(value) {
   try {
@@ -244,9 +250,81 @@ function topicScore(query, text) {
   return hits ? hits / tokens.length : 0;
 }
 
+function queryTokens(query) {
+  return [...new Set(String(query ?? "").toLocaleLowerCase().split(/[\s,;|]+/).map(token => token.trim()).filter(token => token.length >= 2))];
+}
+
+/** 제목이 검색어와 얼마나 맞는지(0~1). */
+export function titleScore(query, title) {
+  const tokens = queryTokens(query);
+  if (!tokens.length) return 0;
+  const text = String(title ?? "").toLocaleLowerCase();
+  return tokens.filter(token => text.includes(token)).length / tokens.length;
+}
+
+/** 검색어에 없는 성별·지향 단어가 제목에 있으면 표시합니다. */
+function orientationMismatch(query, title) {
+  const asked = String(query ?? "").toLocaleLowerCase();
+  const text = String(title ?? "").toLocaleLowerCase();
+  return ORIENTATION_WORDS.some(word => text.includes(word) && !asked.includes(word)) ? 1 : 0;
+}
+
+/** 제목이 검색어에 맞고 원치 않는 성별·지향 단어가 없는 결과를 앞세웁니다. */
+export function rankSiteEntries(entries, query) {
+  if (!queryTokens(query).length) return entries;
+  const scored = entries
+    .map(entry => ({ entry, score: titleScore(query, entry.title), penalty: orientationMismatch(query, entry.title) }))
+    .sort((a, b) => a.penalty - b.penalty || b.score - a.score || (Number(b.entry.relevance) || 0) - (Number(a.entry.relevance) || 0));
+  // 맞는 결과가 하나라도 있으면 그것만 씁니다. 하나도 없을 때만 원래 순서를 그대로 돌려줍니다.
+  const matched = scored.filter(item => item.score > 0 && item.penalty === 0);
+  return (matched.length ? matched : scored).map(item => item.entry);
+}
+
+function pornhubDuration(text) {
+  const match = String(text ?? "").trim().match(/^(\d+):(\d{2})$/);
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+}
+
+/** Pornhub 검색 결과 HTML에서 개별 영상 페이지를 뽑습니다. */
+export function parsePornhubListing(html, query = "") {
+  const entries = [];
+  const seen = new Set();
+  const blocks = String(html ?? "").matchAll(/<li\b[^>]*data-video-vkey="([\w-]+)"[^>]*>([\s\S]*?)(?=<li\b[^>]*data-video-vkey=|$)/gi);
+  for (const block of blocks) {
+    const key = block[1];
+    if (!key || seen.has(key)) continue;
+    const body = block[2];
+    const anchor = /<a\b[^>]*>/i.exec(body)?.[0] ?? "";
+    const inner = /<a\b[^>]*>([\s\S]*?)<\/a\s*>/i.exec(body)?.[1] ?? "";
+    const title = decodeHtml(attributes(anchor).title ?? inner.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim().slice(0, 240);
+    if (!title) continue;
+    const duration = pornhubDuration(decodeHtml(/<var\b[^>]*class="[^"]*duration[^"]*"[^>]*>([\s\S]*?)<\/var\s*>/i.exec(body)?.[1] ?? ""));
+    const thumb = safeLink(/<img\b[^>]*\bdata-src="([^"]+)"/i.exec(body)?.[1] ?? /<img\b[^>]*\bsrc="([^"]+)"/i.exec(body)?.[1] ?? "", PORNHUB_ORIGIN)?.href ?? null;
+    const pageUrl = `${PORNHUB_ORIGIN}/view_video.php?viewkey=${key}`;
+    seen.add(key);
+    entries.push({ id: `pornhub-${key}`, url: pageUrl, pageUrl, title, description: "", thumbnail: thumb, duration, relevance: titleScore(query, title) });
+  }
+  return entries;
+}
+
+async function searchPornhubSite(query, fetchPage) {
+  const deadline = Date.now() + SEARCH_TIMEOUT_MS;
+  const searchUrl = `${PORNHUB_ORIGIN}/video/search?search=${encodeURIComponent(String(query ?? "").slice(0, 200))}`;
+  const page = await fetchPage(searchUrl, { expectedOrigin: PORNHUB_ORIGIN, maxBytes: MAX_HTML_BYTES, accept: "text/html,application/xhtml+xml", deadline });
+  const type = String(page.response.headers["content-type"] ?? "text/html").toLowerCase();
+  if (!type.includes("text/html") && !type.includes("application/xhtml+xml")) {
+    page.response.resume();
+    return { entries: [], scanned: 0 };
+  }
+  const html = await readLimited(page.response, MAX_HTML_BYTES);
+  return { entries: rankSiteEntries(parsePornhubListing(html, query), query).slice(0, MAX_RESULTS), scanned: 1 };
+}
+
 export async function searchSite(siteUrl, query, { fetchPage = fetchPublicResource } = {}) {
   if (!isSafeWebsiteUrl(siteUrl)) throw new Error("HTTPS 공개 웹사이트 주소를 확인해 주세요.");
   const start = new URL(siteUrl);
+  // Pornhub는 검색 결과를 직접 읽어 오는 전용 경로를 씁니다(크롤링으로는 영상 주소를 못 얻음).
+  if (PORNHUB_HOSTS.has(start.hostname.toLowerCase())) return searchPornhubSite(query, fetchPage);
   const origin = start.origin;
   const queue = [{ url: start.href, depth: 0 }];
   const visited = new Set();
@@ -291,6 +369,6 @@ export async function searchSite(siteUrl, query, { fetchPage = fetchPublicResour
       // One unavailable page should not prevent usable sources from other pages on the same site.
     }
   }
-  const results = [...found.values()].sort((a, b) => b.relevance - a.relevance).slice(0, MAX_RESULTS);
+  const results = rankSiteEntries([...found.values()].sort((a, b) => b.relevance - a.relevance), query).slice(0, MAX_RESULTS);
   return { entries: results, scanned };
 }
