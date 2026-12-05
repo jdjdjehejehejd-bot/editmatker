@@ -383,24 +383,25 @@ function countPosts(data: any) {
 
 async function searchRedditOnce(query: SearchQuery, helper: string | null, signal?: AbortSignal, stats?: SearchStats, nsfw = false): Promise<SourceVideo[]> {
   const q = query.q;
-  let data: unknown;
-  if (helper) {
-    // NSFW 모드면 도우미가 성인 게시물(over_18)도 함께 찾습니다.
-    data = await fetchJson(`${helper}/api/reddit/search?q=${encodeURIComponent(q)}&limit=50${nsfw ? "&nsfw=1" : ""}`, signal);
-  } else {
-    const params = new URLSearchParams({ q, sort: "relevance", t: "all", type: "link", limit: "50", raw_json: "1", include_over_18: nsfw ? "on" : "off" });
+  const params = new URLSearchParams({ q, sort: "relevance", t: "all", type: "link", limit: "50", raw_json: "1", include_over_18: nsfw ? "on" : "off" });
+  // 차례대로 시도합니다: 도우미(서버) → 브라우저 직접(사용자 IP) → 같은 서버의 프록시.
+  // 서버는 데이터센터 IP라 Reddit이 403으로 막는 경우가 많아, 그때는 사용자 브라우저에서 직접 부릅니다.
+  const lookups: (() => Promise<unknown>)[] = [];
+  if (helper) lookups.push(() => fetchJson(`${helper}/api/reddit/search?q=${encodeURIComponent(q)}&limit=50${nsfw ? "&nsfw=1" : ""}`, signal));
+  lookups.push(() => fetchJson(`https://www.reddit.com/search.json?${params}`, signal));
+  lookups.push(() => fetchJson(`${proxyBase()}/api/reddit?q=${encodeURIComponent(q)}&limit=50`, signal));
+  let data: unknown = null;
+  const errors: unknown[] = [];
+  for (const lookup of lookups) {
     try {
-      data = await fetchJson(`https://www.reddit.com/search.json?${params}`, signal);
-    } catch (direct) {
-      if (signal?.aborted) throw direct;
-      try {
-        data = await fetchJson(`${proxyBase()}/api/reddit?q=${encodeURIComponent(q)}&limit=50`, signal);
-      } catch (proxy) {
-        if (signal?.aborted) throw proxy;
-        throw new Error(`직접: ${describeError(direct)} / 서버 경유: ${describeError(proxy)}`);
-      }
+      data = await lookup();
+      break;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      errors.push(error);
     }
   }
+  if (!data) throw new Error(errors.map(error => describeError(error)).join(" / ") || "Reddit 검색 실패");
   if (stats) stats.scanned += countPosts(data);
   return parseRedditSearch(data, helper, weightOffset(query));
 }
@@ -411,7 +412,7 @@ async function searchRedditOnce(query: SearchQuery, helper: string | null, signa
 const EDIT_TITLE = /\bedits?\b|에딧|\bamv\b|\bfmv\b|tribute|montage|몽타주|\btiktok\b|\breels?\b|shorts/i;
 
 export function referenceQueries(topic: TopicInfo): SearchQuery[] {
-  const korean = [topic.query, topic.label].find(name => /[\uac00-\ud7a3]/.test(name));
+  const korean = [topic.query, topic.label].find(name => /([\uac00-\ud7a3])/.test(name));
   const english = topic.englishLabel ?? (korean ? null : topic.query);
   const list: SearchQuery[] = [];
   if (english) list.push({ q: `${english} edit`, weight: 1, kind: "name" });
