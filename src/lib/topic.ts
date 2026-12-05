@@ -20,6 +20,8 @@ export interface TopicInfo {
   sports?: boolean;
   /** 사람(또는 그룹) 주제인지 — 그 사람이 크게 보이는 장면을 고르고 화면을 사람에게 맞추려고 */
   person?: boolean;
+  /** NSFW 모드(특징에 NSFW·19금 입력)에서 해석한 주제인지 — 성인 사이트 검색을 켜는 데 씁니다. */
+  nsfw?: boolean;
 }
 
 /** 사람(P31=Q5), 직업(P106)이 있는 항목, 구성원(P527)이 있는 그룹은 인물 주제로 봅니다. */
@@ -40,14 +42,6 @@ export function isSportsEntity(entity: any): boolean {
   if (entity?.claims?.P641?.length || entity?.claims?.P54?.length) return true;
   const descriptions = [entity?.descriptions?.en?.value, entity?.descriptions?.ko?.value].filter(Boolean).join(" ");
   return SPORTS_WORDS.test(descriptions);
-}
-
-/**
- * 이름 있는 하나의 대상이 아니라 일반 개념인지(바다, 고양이, 노을 등): Wikidata에서 "~의 하위 개념(P279)"이 있으면 개념입니다.
- * 사람·스포츠 대상은 개념으로 보지 않습니다.
- */
-export function isGeneralConcept(entity: any): boolean {
-  return Boolean(entity?.claims?.P279?.length) && !isPersonEntity(entity) && !isSportsEntity(entity);
 }
 
 export interface SearchQuery {
@@ -206,13 +200,15 @@ async function similarArticles(enwikiTitle: string | null, signal?: AbortSignal)
 const resolved = new Map<string, TopicInfo>();
 
 export async function resolveTopic(query: string, signal?: AbortSignal, options: ModerationOptions = {}): Promise<TopicInfo> {
-  const key = `${options.nsfw ? 1 : 0}|${query}`;
+  // NSFW 모드 여부는 주제에 실어 둡니다 — 검색 단계(sources.ts)가 성인 사이트를 켤지 판단하는 데 씁니다.
+  const nsfw = Boolean(options.nsfw);
+  const key = `${nsfw ? 1 : 0}|${query}`;
   const cached = resolved.get(key);
-  if (cached) return structuredClone(cached);
+  if (cached) return { ...structuredClone(cached), nsfw };
   const info = await resolveTopicOnce(query, signal, options);
   // 해석에 실패해 기본값이 나온 경우(네트워크 오류 등)는 기억하지 않고 다음에 다시 시도합니다.
   if (info.ok) resolved.set(key, structuredClone(info.topic));
-  return info.topic;
+  return { ...info.topic, nsfw };
 }
 
 async function resolveTopicOnce(query: string, signal: AbortSignal | undefined, options: ModerationOptions): Promise<{ topic: TopicInfo; ok: boolean }> {
@@ -230,15 +226,10 @@ async function resolveTopicOnce(query: string, signal: AbortSignal | undefined, 
       (entity?.claims?.[property] ?? []).map((claim: any) => claim?.mainsnak?.datavalue?.value).filter((value: unknown): value is string => typeof value === "string");
     const label = entity?.labels?.ko?.value ?? query;
     const englishLabel = entity?.labels?.en?.value ?? null;
-    // 바다·고양이·노을 같은 일반 개념은 "비슷한 문서"·상위 개념이 엉뚱한 검색어가 되므로(바다 → 노을) 관련 주제를 쓰지 않습니다.
-    // 관련 주제는 사람·팀·그룹·작품처럼 이름 있는 대상에만 (소속 팀·멤버·종목 등).
-    const general = isGeneralConcept(entity);
-    const [fromClaims, similar] = general
-      ? [[], []]
-      : await Promise.all([
-          optional(relatedLabels(pickRelatedIds(entity), signal), [], signal),
-          optional(similarArticles(entity?.sitelinks?.enwiki?.title ?? null, signal), [], signal),
-        ]);
+    const [fromClaims, similar] = await Promise.all([
+      optional(relatedLabels(pickRelatedIds(entity), signal), [], signal),
+      optional(similarArticles(entity?.sitelinks?.enwiki?.title ?? null, signal), [], signal),
+    ]);
     const names = [query, label, englishLabel].filter((v): v is string => Boolean(v)).map(n => n.toLowerCase());
     const related = [...new Set([...fromClaims, ...similar])].filter(r => !names.includes(r.toLowerCase())).slice(0, MAX_RELATED);
     const topic: TopicInfo = {
