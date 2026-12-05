@@ -1,13 +1,14 @@
-// editmatker 로컬 도우미
+// editmatker 도우미
 //
 // 브라우저는 YouTube·Reddit 영상을 직접 내려받을 수 없으므로(CORS, 서명된 스트림 주소),
-// 내 컴퓨터에서 yt-dlp로 영상을 받아 웹앱에 넘겨 줍니다.
+// 도우미가 yt-dlp로 영상을 받아 웹앱에 넘겨 줍니다.
 //
 //   pnpm helper            # http://localhost:8787
 //
 // 필요: yt-dlp (필수), ffmpeg (있으면 영상+소리 병합, 없으면 소리 포함 단일 파일로 받음)
 // 환경 변수:
 //   EDITMATKER_PORT        포트 (기본 8787)
+//   EDITMATKER_HOST        접속을 받을 주소 (기본 127.0.0.1, 외부 직접 수신 시에만 0.0.0.0)
 //   EDITMATKER_YTDLP       yt-dlp 실행 파일 경로 (기본 "yt-dlp")
 //   EDITMATKER_YTDLP_ARGS  yt-dlp에 덧붙일 인자 (예: "--cookies-from-browser chrome")
 //   EDITMATKER_ORIGINS     추가로 허용할 웹앱 주소 (쉼표 구분)
@@ -22,6 +23,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PORT = Number(process.env.EDITMATKER_PORT) || 8787;
+const HOST = process.env.EDITMATKER_HOST || "127.0.0.1";
 const YTDLP = process.env.EDITMATKER_YTDLP || "yt-dlp";
 const EXTRA_ARGS = (process.env.EDITMATKER_YTDLP_ARGS || "").split(/\s+/).filter(Boolean);
 const CACHE_DIR = path.join(tmpdir(), "editmatker-cache");
@@ -218,8 +220,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   await cleanCache();
   setInterval(cleanCache, 10 * 60_000).unref();
   const version = await ytdlpVersion();
-  createHelperServer().listen(PORT, "127.0.0.1", () => {
-    console.log(`editmatker 로컬 도우미: http://localhost:${PORT}`);
+  createHelperServer().listen(PORT, HOST, () => {
+    const where = HOST === "127.0.0.1" ? `http://localhost:${PORT}` : `http://${HOST}:${PORT}`;
+    console.log(`editmatker 도우미: ${where}`);
     console.log(version ? `  yt-dlp ${version} · ffmpeg ${hasFfmpeg ? "있음" : "없음 (단일 파일 형식으로 받음)"}` : "  ⚠ yt-dlp를 찾지 못했어요. https://github.com/yt-dlp/yt-dlp#installation 을 참고해 설치하세요.");
     console.log("  웹앱(https://editmatker.vercel.app 또는 이 주소)에서 YouTube·Reddit 영상을 쓸 수 있어요.");
   });

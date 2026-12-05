@@ -1,11 +1,67 @@
 import { describe, expect, it } from "vitest";
 import { afterEach, vi } from "vitest";
-import { parseRedditSearch, parseYouTubeSearch, searchYouTube, youtubeId } from "./social";
+import { detectHelper, parseRedditSearch, parseYouTubeSearch, rememberHelperUrl, searchYouTube, youtubeId } from "./social";
 import { expandQueries } from "./topic";
 import { rankSources, type TopicInfo } from "./sources";
 
 const helper = "http://localhost:8787";
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+function stubLocalStorage() {
+  const values = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, String(value)),
+    removeItem: (key: string) => values.delete(key),
+  });
+  return values;
+}
+
+describe("도우미 주소", () => {
+  it("원격은 HTTPS만 기억하고 localhost HTTP는 허용한다", () => {
+    const values = stubLocalStorage();
+    rememberHelperUrl("http://helper.example.com");
+    expect(values.has("editmatker.helperUrl")).toBe(false);
+    rememberHelperUrl("http://localhost:8787/");
+    expect(values.get("editmatker.helperUrl")).toBe("http://localhost:8787");
+    rememberHelperUrl("https://helper.example.com/path/");
+    expect(values.get("editmatker.helperUrl")).toBe("https://helper.example.com");
+    rememberHelperUrl(null);
+    expect(values.has("editmatker.helperUrl")).toBe(false);
+  });
+
+  it("같은 PC 주소를 저장된 주소보다 먼저 확인한다", async () => {
+    const values = stubLocalStorage();
+    values.set("editmatker.helperUrl", "https://saved.example.com");
+    vi.stubGlobal("location", { hostname: "localhost", origin: "http://localhost:5173" });
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      calls.push(url);
+      return Response.json({ ok: true, ytDlp: "2026.01" });
+    });
+
+    const status = await detectHelper();
+    expect(calls).toEqual(["http://localhost:5173/api/health"]);
+    expect(status).toEqual({ base: "http://localhost:5173", ytDlp: "2026.01" });
+  });
+
+  it("저장된 HTTPS 주소를 빌드 주소보다 먼저 확인한다", async () => {
+    const values = stubLocalStorage();
+    values.set("editmatker.helperUrl", "https://saved.example.com");
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      calls.push(url);
+      return Response.json({ ok: true });
+    });
+
+    const status = await detectHelper();
+    expect(calls).toEqual(["https://saved.example.com/api/health"]);
+    expect(status).toEqual({ base: "https://saved.example.com", ytDlp: null });
+  });
+});
 
 const topic: TopicInfo = { query: "손흥민", label: "손흥민", englishLabel: "Son Heung-min", description: null, commonsCategory: null, wikidataVideos: [] };
 

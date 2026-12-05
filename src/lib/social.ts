@@ -1,4 +1,4 @@
-// YouTube·Reddit 검색. YouTube 영상은 로컬 도우미(helper/server.mjs)를 거쳐야 받을 수 있고,
+// YouTube·Reddit 검색. YouTube 영상은 도우미(helper/server.mjs)를 거쳐야 받을 수 있고,
 // Reddit은 도우미가 없으면 브라우저에서 직접 검색해 소리 없는 영상 파일을 씁니다.
 
 import { fetchWithTimeout } from "./net";
@@ -15,28 +15,74 @@ export interface HelperStatus {
 }
 
 const REMEMBER_KEY = "editmatker.helper";
+const HELPER_URL_KEY = "editmatker.helperUrl";
 
 export function servedLocally() {
   return typeof location !== "undefined" && /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 }
 
+/** https 주소이거나 내 컴퓨터(localhost)의 http 주소만 도우미로 인정합니다. */
+function helperBase(value: string | null | undefined): string | null {
+  const raw = (value ?? "").trim().replace(/\/+$/, "");
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "https:") return url.origin;
+    if (url.protocol === "http:" && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)) return url.origin;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** 빌드할 때 넣은 원격 도우미 주소(VITE_HELPER_URL). 예: https://helper.example.com */
+export function envHelper(): string | null {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  return helperBase(env?.VITE_HELPER_URL);
+}
+
+/** 사용자가 직접 넣어 둔 도우미 주소 */
+function storedHelper(): string | null {
+  try {
+    return helperBase(localStorage.getItem(HELPER_URL_KEY));
+  } catch {
+    return null;
+  }
+}
+
+/** 도우미 주소를 기억합니다. 빈 값을 넣으면 지웁니다. */
+export function rememberHelperUrl(value: string | null) {
+  try {
+    const base = helperBase(value);
+    if (base) localStorage.setItem(HELPER_URL_KEY, base);
+    else localStorage.removeItem(HELPER_URL_KEY);
+  } catch {
+    /* 저장 불가 */
+  }
+}
+
 /** 예전에 도우미에 연결한 적이 있는지 (공개 사이트에서 localhost를 함부로 두드리면 브라우저가 권한을 묻습니다) */
 export function rememberedHelper(): boolean {
   try {
-    return servedLocally() || localStorage.getItem(REMEMBER_KEY) === "1";
+    return Boolean(storedHelper() || envHelper()) || servedLocally() || localStorage.getItem(REMEMBER_KEY) === "1";
   } catch {
     return servedLocally();
   }
 }
 
-/** 로컬 도우미가 켜져 있는지 확인합니다. 도우미가 이 페이지를 직접 띄운 경우도 처리합니다. */
+/** 도우미가 켜져 있는지 확인합니다. 도우미가 이 페이지를 직접 띄운 경우와 원격 서버도 처리합니다. */
 export async function detectHelper(): Promise<HelperStatus> {
   const candidates = new Set<string>();
   if (servedLocally()) candidates.add(location.origin);
+  const stored = storedHelper();
+  if (stored) candidates.add(stored);
+  const env = envHelper();
+  if (env) candidates.add(env);
   candidates.add(DEFAULT_HELPER);
   for (const base of candidates) {
     try {
-      const response = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1500) });
+      const local = /^(localhost|127\.0\.0\.1)$/.test(new URL(base).hostname);
+      const response = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(local ? 1500 : 5000) });
       const data = await response.json();
       if (data?.ok) {
         try {
