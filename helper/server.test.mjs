@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -36,6 +36,8 @@ beforeAll(async () => {
 afterAll(() => server?.close());
 
 const vercel = { headers: { Origin: "https://editmatker.vercel.app" } };
+// `pnpm build`를 돌렸으면 API 프록시(server-dist/index.mjs)가 있고, 아니면 없다. 둘 다 시험한다.
+const bundled = existsSync(new URL("../server-dist/index.mjs", import.meta.url));
 
 describe("로컬 도우미", () => {
   it("허용된 출처와 주소만 받는다", () => {
@@ -43,6 +45,7 @@ describe("로컬 도우미", () => {
     expect(helper.isAllowedOrigin("https://editmatker-git-main-x.vercel.app")).toBe(true);
     expect(helper.isAllowedOrigin("http://localhost:5173")).toBe(true);
     expect(helper.isAllowedOrigin("https://evil.example")).toBe(false);
+    expect(helper.isAllowedOrigin("https://editmatker.onrender.com")).toBe(true);
     expect(helper.isAllowedMediaUrl("https://www.youtube.com/watch?v=a")).toBe(true);
     expect(helper.isAllowedMediaUrl("https://www.reddit.com/r/x/comments/1/")).toBe(true);
     expect(helper.isAllowedMediaUrl("https://v.redd.it/abc")).toBe(true);
@@ -65,6 +68,17 @@ describe("로컬 도우미", () => {
   it("YouTube 검색 결과를 정리해 돌려준다", async () => {
     const data = await (await fetch(`${base}/api/youtube/search?q=test`, vercel)).json();
     expect(data.entries[0]).toMatchObject({ id: "abc", title: "Clip", channel: "Ch", duration: 42, url: "https://www.youtube.com/watch?v=abc", thumbnail: "t.jpg" });
+  });
+
+  it.skipIf(bundled)("빌드 전에는 검색 프록시가 아직 없다고 알려 준다", async () => {
+    const response = await fetch(`${base}/api/stock?provider=pexels&q=sea`, vercel);
+    expect(response.status).toBe(501);
+  });
+
+  it.runIf(bundled)("알 수 없는 스톡 출처와 허용되지 않은 영상 주소는 거부한다", async () => {
+    const stock = await fetch(`${base}/api/stock?provider=nope&q=sea`, vercel);
+    expect(stock.status).toBe(400);
+    expect(await stock.json()).toMatchObject({ error: "지원하지 않는 출처예요." });
   });
 
   it("영상을 받아 그대로 넘겨주고, 허용되지 않은 주소는 거부한다", async () => {
