@@ -15,14 +15,16 @@
 //   EDITMATKER_ORIGINS     추가로 허용할 웹앱 주소 (쉼표 구분)
 
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { fetchPublicResource, isSafeWebsiteUrl, searchSite } from "./site-search.mjs";
 
 const PORT = Number(process.env.EDITMATKER_PORT) || 8787;
 const HOST = process.env.EDITMATKER_HOST || "127.0.0.1";
@@ -32,7 +34,6 @@ const EXTRA_ARGS = (process.env.EDITMATKER_YTDLP_ARGS || "").split(/\s+/).filter
 // YouTube가 데이터센터 IP를 "봇이 아닌지 확인"으로 막을 때 로그인 쿠키가 있으면 통과합니다.
 const COOKIE_FILE = process.env.EDITMATKER_COOKIES || "/opt/render/cookies.txt";
 const USE_COOKIES = existsSync(COOKIE_FILE) && !EXTRA_ARGS.some(arg => arg.startsWith("--cookies"));
-if (USE_COOKIES) EXTRA_ARGS.push("--cookies", COOKIE_FILE);
 const CACHE_DIR = path.join(tmpdir(), "editmatker-cache");
 const CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_FILESIZE = "150M";
@@ -42,6 +43,11 @@ const DIST_DIR = path.resolve(HERE, "..", "dist");
 // 웹앱과 함께 쓰는 검색·영상 프록시(api/*.ts)를 Node에서 바로 실행할 수 있게 묶은 파일. `pnpm build`가 만듭니다.
 const SERVER_DIST = path.resolve(HERE, "..", "server-dist", "index.mjs");
 const USER_AGENT = "editmatker/2.0 (local helper)";
+const MAX_SITE_REQUEST_BYTES = 12_000;
+const MAX_SITE_MEDIA_BYTES = 80 * 1024 * 1024;
+const SITE_MEDIA_TTL_MS = 2 * 60 * 60 * 1000;
+const siteMediaUrls = new Map();
+const siteSearchCache = new Map();
 
 const EXTRA_ORIGINS = (process.env.EDITMATKER_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
 const ORIGIN_PATTERNS = [
@@ -54,17 +60,40 @@ export function isAllowedOrigin(origin) {
   return Boolean(origin) && (EXTRA_ORIGINS.includes(origin) || ORIGIN_PATTERNS.some(re => re.test(origin)));
 }
 
-/** 일반 출처(YouTube·Reddit)와 성인 사이트. 성인 사이트는 앱이 NSFW 모드일 때만 검색하지만,
- *  영상 프록시는 주소만 보고 받을지 정합니다(앱에서 검색한 주소를 그대로 받기 위해서). */
-const MEDIA_HOSTS = ["youtube.com", "youtu.be", "reddit.com", "redd.it"];
-const ADULT_HOSTS = ["pornhub.com", "xvideos.com", "xhamster.com", "spankbang.com", "redtube.com", "youporn.com", "xnxx.com", "redgifs.com", "x.com", "twitter.com"];
+const PUBLIC_VIDEO_HOSTS = new Set([
+  "tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com",
+  "x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com",
+  "vimeo.com", "www.vimeo.com",
+  "facebook.com", "www.facebook.com", "m.facebook.com", "fb.watch",
+]);
 
-/** yt-dlp에 넘길 수 있는 https 주소인지 확인합니다. */
+/** TikTok·X·Vimeo·Facebook의 공개 동영상 페이지만 통과시킵니다. */
+export function isPublicExternalVideoUrl(url) {
+  const host = url.hostname.toLowerCase();
+  if (!PUBLIC_VIDEO_HOSTS.has(host) || url.hash) return false;
+  const path = url.pathname;
+  if (["tiktok.com", "www.tiktok.com", "m.tiktok.com"].includes(host)) return /^\/@[^/]+\/video\/\d+\/?$/.test(path) && !url.search;
+  if (["vm.tiktok.com", "vt.tiktok.com"].includes(host) || host === "fb.watch") return /^\/[A-Za-z0-9_-]+\/?$/.test(path) && !url.search;
+  if (["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"].includes(host)) return /^\/(?:[^/]+\/status\/\d+|i\/(?:web\/)?status\/\d+)\/?$/i.test(path) && !url.search;
+  if (["vimeo.com", "www.vimeo.com"].includes(host)) return /^\/(?:\d+|groups\/[^/]+\/videos\/\d+|channels\/[^/]+\/\d+|showcase\/\d+\/video\/\d+|album\/\d+\/video\/\d+)\/?$/i.test(path) && !url.search;
+  if (["facebook.com", "www.facebook.com", "m.facebook.com"].includes(host)) {
+    if (/^\/(?:watch|video\.php)\/?$/i.test(path)) {
+      const ids = url.searchParams.getAll("v");
+      return ids.length === 1 && /^\d+$/.test(ids[0]) && [...url.searchParams.keys()].every(key => key === "v");
+    }
+    return /^\/(?:reel\/\d+|share\/[vr]\/[A-Za-z0-9_-]+|videos\/(?:[^/]+\/)?\d+|[^/]+\/videos\/\d+)\/?$/i.test(path) && !url.search;
+  }
+  return false;
+}
+
+/** yt-dlp에는 명시된 공개 영상 URL 또는 기존 YouTube·Reddit 주소만 넘깁니다. */
 export function isAllowedMediaUrl(value) {
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
-    return [...MEDIA_HOSTS, ...ADULT_HOSTS].some(host => url.hostname === host || url.hostname.endsWith(`.${host}`));
+    const authority = /^https:\/\/([^/?#]+)/i.exec(value)?.[1] ?? "";
+    if (url.protocol !== "https:" || url.username || url.password || url.port || authority.includes(":")) return false;
+    if (isPublicExternalVideoUrl(url)) return true;
+    return ["youtube.com", "youtu.be", "reddit.com", "redd.it"].some(host => url.hostname === host || url.hostname.endsWith(`.${host}`));
   } catch {
     return false;
   }
@@ -75,24 +104,72 @@ const FORMAT = hasFfmpeg
   ? "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/bv*[height<=480]+ba/b[height<=480]/b"
   : "b[height<=480][ext=mp4]/b[ext=mp4]/b";
 
-function run(args, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(YTDLP, [...EXTRA_ARGS, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+// 외부 프로세스의 원문에는 쿠키·URL·검색어가 들어갈 수 있으므로 원문을 기록하지 않는다.
+// 원인을 좁히는 고정된 예외 종류와 라이브러리 프레임만 허용 목록으로 남긴다.
+export function safeYtdlpDiagnostic(stderr) {
+  const types = ["PermissionError", "FileNotFoundError", "IsADirectoryError", "NotADirectoryError", "OSError", "LoadError", "CookieLoadError", "ValueError", "TypeError", "RuntimeError", "ImportError", "ModuleNotFoundError", "JSONDecodeError", "HTTPError", "URLError", "SSLError", "TimeoutError", "ExtractorError", "DownloadError"];
+  const lines = stderr.split(/\r?\n/);
+  const exceptions = [];
+  const frames = [];
+  for (const line of lines) {
+    const type = types.find(t => new RegExp(`^(?:[\\w.]+\\.)?${t}(?::|$)`).test(line.trim()));
+    if (type && !exceptions.includes(type)) exceptions.push(type);
+    const frame = line.match(/^\s*File "[^"]*(yt_dlp[\\/](?:YoutubeDL|cookies|__main__|utils|networking|extractor)[^"\\/]*)\.py", line (\d+)/);
+    if (frame) {
+      const component = frame[1].includes("cookies") ? "cookies" : frame[1].includes("YoutubeDL") ? "YoutubeDL" : frame[1].includes("__main__") ? "main" : frame[1].includes("networking") ? "networking" : frame[1].includes("extractor") ? "extractor" : "utils";
+      frames.push(`${component}:${frame[2]}`);
+    }
+  }
+  const flags = [];
+  if (/\[Errno 13\]|permission denied/i.test(stderr)) flags.push("permission_denied");
+  if (/\[Errno 30\]|read-only file system/i.test(stderr)) flags.push("read_only_filesystem");
+  if (/cookies?/i.test(stderr)) flags.push("cookies_related");
+  if (/not a valid Netscape format cookies file/i.test(stderr)) flags.push("invalid_cookie_format");
+  if (/sign in to confirm you.re not a bot/i.test(stderr)) flags.push("bot_verification");
+  return { exceptions: exceptions.slice(-8), frames: frames.slice(-12), flags };
+}
+
+async function run(args, timeoutMs, { includeAuth = true } = {}) {
+  let cookieDir;
+  try {
+    let cookieArgs = [];
+    if (includeAuth && USE_COOKIES) {
+      // yt-dlp는 종료할 때 쿠키를 다시 쓴다. Secret File 대신 요청별 사본을 쓴다.
+      try {
+        cookieDir = await mkdtemp(path.join(tmpdir(), "editmatker-cookie-"));
+        const copy = path.join(cookieDir, "cookies.txt");
+        await writeFile(copy, await readFile(COOKIE_FILE), { mode: 0o600, flag: "wx" });
+        cookieArgs = ["--cookies", copy];
+      } catch {
+        console.error("[ytdlp]", JSON.stringify({ stage: "cookie_copy", code: "failed" }));
+        throw new Error("쿠키를 준비하지 못했어요.");
+      }
+    }
+    return await new Promise((resolve, reject) => {
+    const child = spawn(YTDLP, [...(includeAuth ? EXTRA_ARGS : []), ...cookieArgs, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
     child.stdout.on("data", chunk => (stdout += chunk));
-    child.stderr.on("data", chunk => (stderr += chunk));
+    child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-65536); });
     child.on("error", error => {
       clearTimeout(timer);
-      reject(error.code === "ENOENT" ? new Error("yt-dlp가 설치되어 있지 않아요.") : error);
+      console.error("[ytdlp]", JSON.stringify({ stage: "spawn", code: error.code === "ENOENT" ? "ENOENT" : "other" }));
+      reject(new Error("영상 처리에 실패했어요. 잠시 후 다시 시도해 주세요."));
     });
-    child.on("close", code => {
+    child.on("close", (code, signal) => {
       clearTimeout(timer);
       if (code === 0) resolve(stdout);
-      else reject(new Error(stderr.trim().split("\n").pop() || `yt-dlp 종료 코드 ${code}`));
+      else {
+        console.error("[ytdlp]", JSON.stringify({ stage: args.includes("--version") ? "version" : args.includes("--dump-single-json") ? "search" : "media", code, signal, timedOut, ...safeYtdlpDiagnostic(stderr) }));
+        reject(new Error("영상 처리에 실패했어요. 잠시 후 다시 시도해 주세요."));
+      }
     });
-  });
+    });
+  } finally {
+    if (cookieDir) await rm(cookieDir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function ytdlpVersion() {
@@ -101,6 +178,47 @@ async function ytdlpVersion() {
   } catch {
     return null;
   }
+}
+
+const cachedYtdlpVersion = ytdlpVersion();
+
+// statfs는 공유 파일시스템 전체를 보여 줄 수 있으므로 디렉터리의 할당 블록을 합산한다.
+// 심볼릭 링크는 따라가지 않으며, 사라졌거나 읽을 수 없는 항목은 오류 수로 표시한다.
+export async function measureTmpUsage(root) {
+  const pending = [root];
+  const seen = new Set();
+  let allocatedBytes = 0;
+  let errors = 0;
+  while (pending.length) {
+    const entry = pending.pop();
+    try {
+      const info = await lstat(entry);
+      const key = `${info.dev}:${info.ino}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (Number.isFinite(info.blocks)) allocatedBytes += info.blocks * 512;
+      else errors++;
+      if (info.isDirectory()) {
+        for (const name of await readdir(entry)) pending.push(path.join(entry, name));
+      }
+    } catch {
+      errors++;
+    }
+  }
+  return { allocatedBytes, errors };
+}
+
+let tmpSample = null;
+let tmpScanRunning = false;
+let nextTmpScan = 0;
+function sampleTmpUsage() {
+  if (tmpScanRunning || Date.now() < nextTmpScan) return;
+  tmpScanRunning = true;
+  nextTmpScan = Date.now() + 60_000;
+  void measureTmpUsage(tmpdir()).then(sample => {
+    tmpSample = sample;
+    console.log(`[tmp] dir_allocated_bytes=${sample.allocatedBytes} scan_errors=${sample.errors}`);
+  }).finally(() => { tmpScanRunning = false; });
 }
 
 async function searchYouTube(query, limit) {
@@ -117,103 +235,76 @@ async function searchYouTube(query, limit) {
   }));
 }
 
-async function searchReddit(query, limit, nsfw = false) {
+async function searchReddit(query, limit) {
   const url = new URL("https://www.reddit.com/search.json");
-  // NSFW 모드에서는 성인 게시물도 함께 찾습니다(검열은 파이프라인이 모드에 맞게 판단).
-  url.search = new URLSearchParams({ q: query, sort: "relevance", t: "all", type: "link", limit: String(limit), raw_json: "1", include_over_18: nsfw ? "on" : "off" }).toString();
+  url.search = new URLSearchParams({ q: query, sort: "relevance", t: "all", type: "link", limit: String(limit), raw_json: "1", include_over_18: "off" }).toString();
   const response = await fetch(url, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(20_000) });
   if (!response.ok) throw new Error(`Reddit 응답 오류 (${response.status})`);
   return response.json();
 }
 
-const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+const mediaTransfers = new Map();
 
-/** HTML에 들어 있는 문자 참조(&amp; 같은 것)를 원래 글자로 되돌립니다. */
-function decodeEntities(text) {
-  return String(text)
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
-    .replace(/&quot;/g, '"')
-    .replace(/&#0?39;|&apos;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
+async function downloadMedia(mediaUrl, outputPrefix) {
+  const parsed = new URL(mediaUrl);
+  const includeAuth = !isPublicExternalVideoUrl(parsed);
+  await mkdir(CACHE_DIR, { recursive: true });
+  const out = await run(
+    [
+      "-f", FORMAT,
+      ...(hasFfmpeg ? ["--merge-output-format", "mp4"] : []),
+      "--max-filesize", MAX_FILESIZE,
+      "--match-filters", `duration <=? ${MAX_DURATION} & !is_live`,
+      "--no-playlist",
+      "--no-warnings",
+      "-o", path.join(CACHE_DIR, `${outputPrefix}.%(ext)s`),
+      "--print", "after_move:filepath",
+      mediaUrl,
+    ],
+    5 * 60_000,
+    { includeAuth }
+  );
+  const file = out.trim().split("\n").filter(Boolean).pop();
+  if (!file || !existsSync(file)) throw new Error("영상이 너무 길거나 커서 받지 않았어요.");
+  return file;
 }
 
-/** "1:05"·"1:02:03" 같은 길이 표시를 초로 바꿉니다. */
-function durationSeconds(text) {
-  if (!text) return null;
-  const parts = text.split(":").map(part => Number(part));
-  if (!parts.length || parts.some(part => !Number.isFinite(part))) return null;
-  return parts.reduce((total, part) => total * 60 + part, 0);
-}
-
-/** Pornhub 검색 결과 HTML에서 영상 목록을 뽑습니다(제목·길이·썸네일·주소). */
-export function parsePornhubSearch(html, limit = 12) {
-  const entries = [];
-  const seen = new Set();
-  for (const part of String(html).split('data-video-vkey="').slice(1)) {
-    if (entries.length >= limit) break;
-    const key = part.slice(0, part.indexOf('"'));
-    if (!/^[a-z0-9]{6,}$/i.test(key) || seen.has(key)) continue;
-    const title = part.match(new RegExp(`viewkey=${key}"[^>]*?title="([^"]*)"`));
-    if (!title) continue;
-    seen.add(key);
-    const duration = part.match(/<var[^>]*class="[^"]*\bduration\b[^"]*"[^>]*>\s*([\d:]+)\s*<\/var>/);
-    const thumb = part.match(/<img[^>]*\ssrc="(https:\/\/[^"]+)"/);
-    entries.push({
-      id: key,
-      title: decodeEntities(title[1]).slice(0, 200),
-      duration: durationSeconds(duration?.[1]),
-      url: `https://www.pornhub.com/view_video.php?viewkey=${key}`,
-      thumbnail: thumb ? decodeEntities(thumb[1]) : null,
+function acquireMedia(mediaUrl) {
+  const key = createHash("sha1").update(mediaUrl).digest("hex").slice(0, 20);
+  let transfer = mediaTransfers.get(key);
+  if (!transfer || transfer.closing) {
+    const outputPrefix = `${key}-${randomUUID()}`;
+    transfer = { users: 0, file: null, closing: false, promise: null };
+    mediaTransfers.set(key, transfer);
+    transfer.promise = downloadMedia(mediaUrl, outputPrefix).then(file => {
+      transfer.file = file;
+      return file;
+    }).catch(async error => {
+      transfer.closing = true;
+      if (mediaTransfers.get(key) === transfer) mediaTransfers.delete(key);
+      const prefix = `${outputPrefix}.`;
+      await Promise.all((await readdir(CACHE_DIR).catch(() => [])).filter(name => name.startsWith(prefix)).map(name => rm(path.join(CACHE_DIR, name), { force: true }).catch(() => {})));
+      throw error;
     });
   }
-  return entries;
-}
 
-/** Pornhub에서 검색합니다. yt-dlp에 검색 기능이 없어 검색 페이지만 읽어 옵니다. */
-async function searchPornhub(query, limit) {
-  const url = new URL("https://www.pornhub.com/video/search");
-  url.searchParams.set("search", query);
-  const response = await fetch(url, {
-    headers: { "User-Agent": BROWSER_UA, "Accept-Language": "en-US,en;q=0.9", Cookie: "platform=pc" },
-    signal: AbortSignal.timeout(20_000),
+  transfer.users++;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    transfer.users--;
+    if (transfer.users === 0) {
+      transfer.closing = true;
+      if (mediaTransfers.get(key) === transfer) mediaTransfers.delete(key);
+      if (transfer.file) void rm(transfer.file, { force: true }).catch(() => {});
+    }
+  };
+
+  return transfer.promise.then(file => ({ file, release }), error => {
+    release();
+    throw error;
   });
-  if (!response.ok) throw new Error(`Pornhub 응답 오류 (${response.status})`);
-  return parsePornhubSearch(await response.text(), limit);
-}
-
-const downloads = new Map();
-
-async function downloadMedia(mediaUrl) {
-  const key = createHash("sha1").update(mediaUrl).digest("hex").slice(0, 20);
-  await mkdir(CACHE_DIR, { recursive: true });
-  const existing = (await readdir(CACHE_DIR)).find(name => name.startsWith(`${key}.`) && !name.endsWith(".part"));
-  if (existing) return path.join(CACHE_DIR, existing);
-  if (!downloads.has(key)) {
-    const job = (async () => {
-      const out = await run(
-        [
-          "-f", FORMAT,
-          ...(hasFfmpeg ? ["--merge-output-format", "mp4"] : []),
-          "--max-filesize", MAX_FILESIZE,
-          "--match-filters", `duration <=? ${MAX_DURATION} & !is_live`,
-          "--no-playlist",
-          "--no-warnings",
-          "-o", path.join(CACHE_DIR, `${key}.%(ext)s`),
-          "--print", "after_move:filepath",
-          mediaUrl,
-        ],
-        5 * 60_000
-      );
-      const file = out.trim().split("\n").filter(Boolean).pop();
-      if (!file || !existsSync(file)) throw new Error("영상이 너무 길거나 커서 받지 않았어요.");
-      return file;
-    })().finally(() => downloads.delete(key));
-    downloads.set(key, job);
-  }
-  return downloads.get(key);
 }
 
 async function cleanCache() {
@@ -243,6 +334,65 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+async function readJsonBody(req, limit = MAX_SITE_REQUEST_BYTES) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error("요청이 너무 커요.");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function isKnownVideoFile(url) {
+  try { return /\.(?:mp4|m4v|mov|webm|ogv)(?:$|[?#])/i.test(new URL(url).href); }
+  catch { return false; }
+}
+
+function isDiscoveredSiteMedia(url) {
+  const expiry = siteMediaUrls.get(url);
+  if (!expiry) return false;
+  if (expiry < Date.now()) {
+    siteMediaUrls.delete(url);
+    return false;
+  }
+  return true;
+}
+
+function rememberSiteMedia(url) {
+  siteMediaUrls.set(url, Date.now() + SITE_MEDIA_TTL_MS);
+  if (siteMediaUrls.size > 5000) siteMediaUrls.delete(siteMediaUrls.keys().next().value);
+}
+
+async function serveSiteMedia(mediaUrl, res, fetchMedia = fetchPublicResource) {
+  const { response } = await fetchMedia(mediaUrl, { maxBytes: MAX_SITE_MEDIA_BYTES, accept: "video/*,application/octet-stream;q=0.8,*/*;q=0.2" });
+  const contentType = String(response.headers["content-type"] ?? "").split(";")[0].toLowerCase();
+  const length = Number(response.headers["content-length"]);
+  if ((!contentType.startsWith("video/") && !isKnownVideoFile(mediaUrl)) || (Number.isFinite(length) && length > MAX_SITE_MEDIA_BYTES)) {
+    response.resume();
+    return sendJson(res, 415, { error: "사이트에서 바로 받을 수 있는 공개 영상 파일만 사용할 수 있어요." });
+  }
+  const headers = {
+    "Content-Type": contentType.startsWith("video/") ? contentType : "video/mp4",
+    "Cache-Control": "no-store",
+  };
+  if (Number.isFinite(length) && length > 0) headers["Content-Length"] = String(length);
+  res.writeHead(200, headers);
+  let received = 0;
+  const limiter = new Transform({
+    transform(chunk, _encoding, callback) {
+      received += chunk.length;
+      callback(received > MAX_SITE_MEDIA_BYTES ? new Error("website video too large") : null, received <= MAX_SITE_MEDIA_BYTES ? chunk : undefined);
+    },
+  });
+  try {
+    await pipeline(response, limiter, res);
+  } catch {
+    if (!res.destroyed) res.destroy();
+  }
+}
+
 // --- 웹앱과 함께 쓰는 API 프록시(api/*.ts) 연결 ---------------------------------
 // Vercel 함수로 쓰던 핸들러를 그대로 불러 씁니다. 빌드 전에는 없으므로 한 번만 확인합니다.
 let apiBundle;
@@ -264,7 +414,7 @@ async function pipeWebResponse(res, response) {
   Readable.fromWeb(response.body).pipe(res);
 }
 
-export function createHelperServer() {
+export function createHelperServer({ siteSearcher = searchSite, siteMediaFetcher = fetchPublicResource } = {}) {
   return createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const origin = req.headers.origin;
@@ -273,34 +423,58 @@ export function createHelperServer() {
       res.setHeader("Vary", "Origin");
       res.setHeader("Access-Control-Allow-Private-Network", "true");
       res.setHeader("Access-Control-Expose-Headers", "Content-Length");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type");
     } else if (origin && url.pathname.startsWith("/api/")) {
       return sendJson(res, 403, { error: "허용되지 않은 웹앱 주소예요." });
     }
     if (req.method === "OPTIONS") {
-      res.setHeader("Access-Control-Allow-Methods", "GET");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST");
       res.writeHead(204);
       return res.end();
     }
-    if (req.method !== "GET") return sendJson(res, 405, { error: "GET만 지원해요." });
+    if (req.method !== "GET" && !(req.method === "POST" && url.pathname === "/api/site/search")) return sendJson(res, 405, { error: "지원하지 않는 요청이에요." });
 
     try {
+      if (url.pathname === "/api/site/search") {
+        if (!origin || !isAllowedOrigin(origin)) return sendJson(res, 403, { error: "허용되지 않은 웹앱 주소예요." });
+        const body = await readJsonBody(req);
+        const siteUrl = String(body?.siteUrl ?? "").trim();
+        const query = String(body?.query ?? "").trim().slice(0, 200);
+        if (!isSafeWebsiteUrl(siteUrl)) return sendJson(res, 400, { error: "HTTPS 공개 웹사이트 주소를 확인해 주세요." });
+        if (!query) return sendJson(res, 400, { error: "검색할 주제를 입력해 주세요." });
+        const cacheKey = `${siteUrl}\n${query.toLocaleLowerCase()}`;
+        const cached = siteSearchCache.get(cacheKey);
+        let result;
+        if (cached && cached.expiresAt > Date.now()) result = cached.result;
+        else {
+          result = await siteSearcher(siteUrl, query);
+          const entries = [];
+          for (const entry of (result.entries ?? []).slice(0, 16)) {
+            if (!entry?.url || (!isSafeWebsiteUrl(entry.url) && !isAllowedMediaUrl(entry.url))) continue;
+            if (!entry.embedded && isSafeWebsiteUrl(entry.url)) rememberSiteMedia(entry.url);
+            entries.push(entry);
+          }
+          result = { entries, scanned: Math.min(12, Math.max(0, Number(result.scanned) || 0)) };
+          siteSearchCache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, result });
+          if (siteSearchCache.size > 500) siteSearchCache.delete(siteSearchCache.keys().next().value);
+        }
+        return sendJson(res, 200, result);
+      }
       if (url.pathname === "/api/health") {
-        const version = await ytdlpVersion();
+        const healthStarted = performance.now();
+        sampleTmpUsage();
+        const version = await cachedYtdlpVersion;
+        res.once("finish", () => {
+          const durationMs = Math.round(performance.now() - healthStarted);
+          console.log(`[health] duration_ms=${durationMs} tmp_dir_allocated_bytes=${tmpSample?.allocatedBytes ?? "unknown"} tmp_scan_errors=${tmpSample?.errors ?? "unknown"}`);
+        });
         return sendJson(res, 200, { ok: true, ytDlp: version, ffmpeg: hasFfmpeg, cookies: USE_COOKIES });
       }
-      if (url.pathname === "/api/youtube/search" || url.pathname === "/api/reddit/search" || url.pathname === "/api/pornhub/search") {
+      if (url.pathname === "/api/youtube/search" || url.pathname === "/api/reddit/search") {
         const q = (url.searchParams.get("q") ?? "").trim().slice(0, 200);
         const limit = Math.min(25, Math.max(1, Number(url.searchParams.get("limit")) || 12));
         if (!q) return sendJson(res, 400, { error: "검색어가 비어 있어요." });
-        // 성인 사이트는 앱에서 NSFW를 입력한 경우(NSFW 모드)에만 부릅니다.
-        const nsfw = url.searchParams.get("nsfw") === "1";
-        if (url.pathname === "/api/pornhub/search" && !nsfw) return sendJson(res, 400, { error: "NSFW 모드에서만 성인 사이트를 검색할 수 있어요." });
-        const result =
-          url.pathname === "/api/pornhub/search"
-            ? { entries: await searchPornhub(q, limit) }
-            : url.pathname.startsWith("/api/youtube")
-              ? { entries: await searchYouTube(q, limit) }
-              : await searchReddit(q, limit, nsfw);
+        const result = url.pathname.startsWith("/api/youtube") ? { entries: await searchYouTube(q, limit) } : await searchReddit(q, limit);
         return sendJson(res, 200, result);
       }
       if (url.pathname === "/api/reddit" || url.pathname === "/api/stock") {
@@ -317,16 +491,39 @@ export function createHelperServer() {
           const proxied = await api.media(toRequest(req, url));
           if (proxied.status !== 400) return await pipeWebResponse(res, proxied);
         }
-        if (!isAllowedMediaUrl(mediaUrl)) return sendJson(res, 400, { error: "YouTube·Reddit·성인 사이트 주소만 받을 수 있어요." });
-        const file = await downloadMedia(mediaUrl);
-        const info = await stat(file);
-        res.writeHead(200, { "Content-Type": file.endsWith(".webm") ? "video/webm" : "video/mp4", "Content-Length": info.size, "Cache-Control": "no-store" });
-        return createReadStream(file).pipe(res);
+        if (!isAllowedMediaUrl(mediaUrl)) {
+          if (!isDiscoveredSiteMedia(mediaUrl)) return sendJson(res, 400, { error: "지원하는 공개 영상 주소만 받을 수 있어요." });
+          return await serveSiteMedia(mediaUrl, res, siteMediaFetcher);
+        }
+        const { file, release } = await acquireMedia(mediaUrl);
+        let released = false;
+        const cleanup = () => {
+          if (released) return;
+          released = true;
+          release();
+        };
+        res.once("finish", cleanup);
+        res.once("close", cleanup);
+        try {
+          if (res.destroyed) return cleanup();
+          const info = await stat(file);
+          res.writeHead(200, { "Content-Type": file.endsWith(".webm") ? "video/webm" : "video/mp4", "Content-Length": info.size, "Cache-Control": "no-store" });
+          const stream = createReadStream(file);
+          stream.once("error", () => {
+            cleanup();
+            if (!res.destroyed) res.destroy();
+          });
+          return stream.pipe(res);
+        } catch (error) {
+          cleanup();
+          if (res.headersSent || res.destroyed) return res.destroy();
+          throw error;
+        }
       }
       if (url.pathname.startsWith("/api/")) return sendJson(res, 404, { error: "없는 경로예요." });
       return serveStatic(req, res, url.pathname);
-    } catch (error) {
-      return sendJson(res, 502, { error: error instanceof Error ? error.message : String(error) });
+    } catch {
+      return sendJson(res, 502, { error: "요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요." });
     }
   });
 }
@@ -335,12 +532,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   await mkdir(CACHE_DIR, { recursive: true });
   await cleanCache();
   setInterval(cleanCache, 10 * 60_000).unref();
-  const version = await ytdlpVersion();
+  const version = await cachedYtdlpVersion;
   createHelperServer().listen(PORT, HOST, () => {
     const where = HOST === "127.0.0.1" ? `http://localhost:${PORT}` : `http://${HOST}:${PORT}`;
     console.log(`editmatker 도우미: ${where}`);
     console.log(version ? `  yt-dlp ${version} · ffmpeg ${hasFfmpeg ? "있음" : "없음 (단일 파일 형식으로 받음)"}` : "  ⚠ yt-dlp를 찾지 못했어요. https://github.com/yt-dlp/yt-dlp#installation 을 참고해 설치하세요.");
     console.log(existsSync(DIST_DIR) ? "  웹앱과 검색·영상 API도 이 서버가 함께 제공해요." : "  웹앱이 아직 빌드되지 않아 API·도우미만 제공해요(`pnpm build`).");
-    if (USE_COOKIES) console.log(`  쿠키 사용: ${COOKIE_FILE}`);
+    if (USE_COOKIES) console.log("  쿠키 사용 중");
   });
 }

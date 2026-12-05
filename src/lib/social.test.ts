@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { afterEach, vi } from "vitest";
-import { detectHelper, parsePornhubSearch, parseRedditSearch, parseYouTubeSearch, probeHelper, rememberHelperUrl, searchYouTube, youtubeId } from "./social";
+import { detectHelper, parseRedditSearch, parseYouTubeSearch, probeHelper, rememberHelperUrl, searchYouTube, youtubeId } from "./social";
 import { expandQueries } from "./topic";
 import { rankSources, type TopicInfo } from "./sources";
 
@@ -19,19 +19,6 @@ function stubLocalStorage() {
   });
   return values;
 }
-
-describe("성인 사이트(NSFW) 검색 결과", () => {
-  it("Pornhub 결과를 성인 출처로 표시해 목록을 만든다", () => {
-    const sources = parsePornhubSearch({ entries: [{ id: "v1", title: "Clip", duration: 95, thumbnail: "https://pix.example/a.jpg" }] }, helper);
-    const pageUrl = "https://www.pornhub.com/view_video.php?viewkey=v1";
-    expect(sources[0]).toMatchObject({ id: "pornhub:v1", provider: "Pornhub", title: "Clip", nsfw: true, duration: 95, reusable: false, pageUrl, mediaUrl: `${helper}/api/media?url=${encodeURIComponent(pageUrl)}` });
-  });
-
-  it("너무 긴 영상은 빼고, 제목이 없으면 기본 제목을 쓴다", () => {
-    expect(parsePornhubSearch({ entries: [{ id: "v2", title: "Long", duration: 60 * 60 }] }, helper)).toEqual([]);
-    expect(parsePornhubSearch({ entries: [{ id: "v3", duration: 30 }] }, helper)[0]?.title).toBe("제목 없음");
-  });
-});
 
 describe("도우미 주소", () => {
   it("원격은 HTTPS만 기억하고 localhost HTTP는 허용한다", () => {

@@ -6,6 +6,8 @@ import { describeError, type SearchStats, type SourceVideo } from "./sources";
 import { createTopicMatcher, expandQueries, type SearchQuery, type TopicInfo } from "./topic";
 
 export const DEFAULT_HELPER = "http://localhost:8787";
+/** 외부 공개 영상 링크를 yt-dlp로 처리하는 배포된 미디어 도우미 */
+export const PUBLIC_MEDIA_HELPER = "https://editmatker.onrender.com";
 const MIN_DURATION = 3;
 const MAX_DURATION = 25 * 60;
 
@@ -227,53 +229,6 @@ export function parseYouTubeSearch(data: any, helper: string, offset = 0): Sourc
   });
 }
 
-/**
- * 성인 사이트(Pornhub) 검색 결과를 영상 목록으로 바꿉니다.
- * 이 출처는 NSFW 모드(특징·분위기에 NSFW·19금 입력)일 때만 부릅니다.
- */
-export function parsePornhubSearch(data: any, helper: string, offset = 0): SourceVideo[] {
-  const entries: any[] = Array.isArray(data?.entries) ? data.entries : [];
-  return entries.flatMap((e, i) => {
-    if (typeof e?.id !== "string") return [];
-    const duration = Number(e.duration) || null;
-    if (!inRange(duration)) return [];
-    const pageUrl = `https://www.pornhub.com/view_video.php?viewkey=${encodeURIComponent(e.id)}`;
-    return [
-      {
-        id: `pornhub:${e.id}`,
-        provider: "Pornhub" as const,
-        title: String(e.title ?? "제목 없음").slice(0, 200),
-        author: "Pornhub",
-        license: "Pornhub 게시물",
-        licenseUrl: null,
-        reusable: false,
-        // 사이트 검색으로 찾은 결과라 제목에 주제 이름이 없어도 관련 있다고 봅니다.
-        trusted: true,
-        pageUrl,
-        mediaUrl: helperMediaUrl(helper, pageUrl),
-        poster: typeof e.thumbnail === "string" ? e.thumbnail : null,
-        duration,
-        bytes: null,
-        relevance: 4.1 + offset - i * 0.05,
-        nsfw: true,
-      },
-    ];
-  });
-}
-
-/** 성인 사이트 검색. 호출하는 쪽이 NSFW 모드일 때만 부릅니다(도우미도 nsfw=1을 확인합니다). */
-export async function searchPornhub(topic: TopicInfo, hints: string[], helper: string, signal?: AbortSignal): Promise<SourceVideo[]> {
-  return searchAll(
-    expandQueries(topic, hints),
-    async query => {
-      const response = await fetchWithTimeout(`${helper}/api/pornhub/search?q=${encodeURIComponent(query.q)}&limit=${query.weight < 1 ? 6 : 12}&nsfw=1`, { signal }, 25_000);
-      if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? `Pornhub 검색 실패 (${response.status})`);
-      return parsePornhubSearch(await response.json(), helper, weightOffset(query));
-    },
-    signal
-  );
-}
-
 /** Reddit search.json 응답에서 영상 게시물(Reddit 업로드 영상, YouTube 링크)을 고릅니다. */
 export function parseRedditSearch(data: any, helper: string | null, offset = 0): SourceVideo[] {
   const posts: any[] = (data?.data?.children ?? []).map((child: any) => child?.data).filter(Boolean);
@@ -373,35 +328,33 @@ async function fetchJson(url: string, signal?: AbortSignal) {
  * 도우미가 있으면 도우미로, 없으면 휴대폰 브라우저에서 Reddit을 직접 부르고(사용자 IP라 잘 막히지 않음),
  * 그것도 막히면 같은 서버의 프록시(api/reddit.ts)를 거칩니다.
  */
-export async function searchReddit(topic: TopicInfo, hints: string[], helper: string | null, signal?: AbortSignal, stats?: SearchStats, nsfw = false): Promise<SourceVideo[]> {
-  return searchAll(expandQueries(topic, hints), query => searchRedditOnce(query, helper, signal, stats, nsfw), signal);
+export async function searchReddit(topic: TopicInfo, hints: string[], helper: string | null, signal?: AbortSignal, stats?: SearchStats): Promise<SourceVideo[]> {
+  return searchAll(expandQueries(topic, hints), query => searchRedditOnce(query, helper, signal, stats), signal);
 }
 
 function countPosts(data: any) {
   return Array.isArray(data?.data?.children) ? data.data.children.length : 0;
 }
 
-async function searchRedditOnce(query: SearchQuery, helper: string | null, signal?: AbortSignal, stats?: SearchStats, nsfw = false): Promise<SourceVideo[]> {
+async function searchRedditOnce(query: SearchQuery, helper: string | null, signal?: AbortSignal, stats?: SearchStats): Promise<SourceVideo[]> {
   const q = query.q;
-  const params = new URLSearchParams({ q, sort: "relevance", t: "all", type: "link", limit: "50", raw_json: "1", include_over_18: nsfw ? "on" : "off" });
-  // 차례대로 시도합니다: 도우미(서버) → 브라우저 직접(사용자 IP) → 같은 서버의 프록시.
-  // 서버는 데이터센터 IP라 Reddit이 403으로 막는 경우가 많아, 그때는 사용자 브라우저에서 직접 부릅니다.
-  const lookups: (() => Promise<unknown>)[] = [];
-  if (helper) lookups.push(() => fetchJson(`${helper}/api/reddit/search?q=${encodeURIComponent(q)}&limit=50${nsfw ? "&nsfw=1" : ""}`, signal));
-  lookups.push(() => fetchJson(`https://www.reddit.com/search.json?${params}`, signal));
-  lookups.push(() => fetchJson(`${proxyBase()}/api/reddit?q=${encodeURIComponent(q)}&limit=50`, signal));
-  let data: unknown = null;
-  const errors: unknown[] = [];
-  for (const lookup of lookups) {
+  let data: unknown;
+  if (helper) {
+    data = await fetchJson(`${helper}/api/reddit/search?q=${encodeURIComponent(q)}&limit=50`, signal);
+  } else {
+    const params = new URLSearchParams({ q, sort: "relevance", t: "all", type: "link", limit: "50", raw_json: "1", include_over_18: "off" });
     try {
-      data = await lookup();
-      break;
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      errors.push(error);
+      data = await fetchJson(`https://www.reddit.com/search.json?${params}`, signal);
+    } catch (direct) {
+      if (signal?.aborted) throw direct;
+      try {
+        data = await fetchJson(`${proxyBase()}/api/reddit?q=${encodeURIComponent(q)}&limit=50`, signal);
+      } catch (proxy) {
+        if (signal?.aborted) throw proxy;
+        throw new Error(`직접: ${describeError(direct)} / 서버 경유: ${describeError(proxy)}`);
+      }
     }
   }
-  if (!data) throw new Error(errors.map(error => describeError(error)).join(" / ") || "Reddit 검색 실패");
   if (stats) stats.scanned += countPosts(data);
   return parseRedditSearch(data, helper, weightOffset(query));
 }
@@ -412,7 +365,7 @@ async function searchRedditOnce(query: SearchQuery, helper: string | null, signa
 const EDIT_TITLE = /\bedits?\b|에딧|\bamv\b|\bfmv\b|tribute|montage|몽타주|\btiktok\b|\breels?\b|shorts/i;
 
 export function referenceQueries(topic: TopicInfo): SearchQuery[] {
-  const korean = [topic.query, topic.label].find(name => /([\uac00-\ud7a3])/.test(name));
+  const korean = [topic.query, topic.label].find(name => /[\uac00-\ud7a3]/.test(name));
   const english = topic.englishLabel ?? (korean ? null : topic.query);
   const list: SearchQuery[] = [];
   if (english) list.push({ q: `${english} edit`, weight: 1, kind: "name" });
