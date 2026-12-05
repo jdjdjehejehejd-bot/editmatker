@@ -6,9 +6,11 @@
   "license": "MIT",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && vite build --config vite.server.config.ts",
+    "build:server": "vite build --config vite.server.config.ts",
     "preview": "vite preview",
     "helper": "node helper/server.mjs",
+    "start": "node helper/server.mjs",
     "check": "tsc --noEmit",
     "test": "vitest run",
     "format": "prettier --write ."
