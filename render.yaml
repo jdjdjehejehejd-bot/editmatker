@@ -1,12 +1,13 @@
-# Render Blueprint — 카드 없이 쓰는 무료 웹 서비스.
+# Render Blueprint — 카드 없이 쓰는 무료 웹 서비스 하나로 앱 전체를 돌립니다.
 # Render 대시보드에서 New → Blueprint를 고르고 이 저장소를 연결하면 아래 설정으로 서비스가 만들어집니다.
+# 웹앱(dist) · Reddit/스톡 검색·영상 프록시 · YouTube 도우미가 모두 같은 주소에서 동작합니다.
 # 무료 플랜은 15분 동안 요청이 없으면 잠들고, 깨는 데 1분쯤 걸립니다(웹앱이 알아서 다시 시도함).
 
 services:
   - type: web
-    name: editmatker-helper
+    name: editmatker
     runtime: docker
-    dockerfilePath: ./Dockerfile.helper
+    dockerfilePath: ./Dockerfile
     plan: free
     region: singapore
     healthCheckPath: /api/health
@@ -15,5 +16,15 @@ services:
         value: 0.0.0.0
       - key: EDITMATKER_PORT
         value: "10000"
+      # 서비스 주소가 다르면 실제 주소로 바꾸세요. 같은 주소에서 부르는 요청은 자동으로 허용됩니다.
       - key: EDITMATKER_ORIGINS
-        value: https://editmatker.vercel.app
+        value: https://editmatker.onrender.com
+      # 아래 키는 없어도 동작합니다(있으면 더 잘 됨). Render 대시보드에서 값을 넣으면 됩니다.
+      - key: PEXELS_API_KEY
+        sync: false
+      - key: PIXABAY_API_KEY
+        sync: false
+      - key: REDDIT_CLIENT_ID
+        sync: false
+      - key: REDDIT_CLIENT_SECRET
+        sync: false
