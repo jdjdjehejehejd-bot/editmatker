@@ -4,90 +4,15 @@
 
 import { LIMITS } from "./device";
 import { fetchWithTimeout, withTimeout } from "./net";
-import { helperMediaUrl, proxyBase, PUBLIC_MEDIA_HELPER, searchReddit, searchYouTube } from "./social";
+import { proxyBase, searchPornhub, searchReddit, searchYouTube } from "./social";
 import { searchStock, type StockKeys } from "./stock";
 import { topicNames, type TopicInfo } from "./topic";
 
 export { resolveTopic, type TopicInfo } from "./topic";
 
-export type Provider = "YouTube" | "Reddit" | "TikTok" | "X" | "Vimeo" | "Facebook" | "웹사이트" | "Wikimedia Commons" | "Internet Archive" | "Pexels" | "Pixabay" | "Mixkit" | "내 영상";
-/** 플랫폼 검색은 지원되는 경로가 있는 출처만 고를 수 있습니다. */
-export const SEARCH_SITES = ["auto", "YouTube", "Reddit", "Wikimedia Commons", "Internet Archive", "Mixkit"] as const;
-export type SearchSite = (typeof SEARCH_SITES)[number];
+export type Provider = "YouTube" | "Reddit" | "Pornhub" | "Wikimedia Commons" | "Internet Archive" | "Pexels" | "Pixabay" | "Mixkit" | "내 영상";
 
-export const MAX_PUBLIC_VIDEO_URLS = 8;
-
-/** 새 사이트의 공개 영상 페이지 주소만 고릅니다. 짧은 추적 쿼리는 제거합니다. */
-export function normalizePublicVideoUrl(value: string): { provider: "TikTok" | "X" | "Vimeo" | "Facebook"; url: string } | null {
-  try {
-    const raw = value.trim();
-    const url = new URL(raw);
-    const authority = /^https:\/\/([^/?#]+)/i.exec(raw)?.[1] ?? "";
-    if (url.protocol !== "https:" || url.username || url.password || url.port || authority.includes(":")) return null;
-    const host = url.hostname.toLowerCase();
-    let provider: "TikTok" | "X" | "Vimeo" | "Facebook" | null = null;
-    let validPath = false;
-
-    if (["tiktok.com", "www.tiktok.com", "m.tiktok.com"].includes(host)) {
-      provider = "TikTok";
-      validPath = /^\/@[^/]+\/video\/\d+\/?$/.test(url.pathname);
-    } else if (["vm.tiktok.com", "vt.tiktok.com"].includes(host)) {
-      provider = "TikTok";
-      validPath = /^\/[A-Za-z0-9_-]+\/?$/.test(url.pathname);
-    } else if (["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"].includes(host)) {
-      provider = "X";
-      validPath = /^\/(?:[^/]+\/status\/\d+|i\/(?:web\/)?status\/\d+)\/?$/i.test(url.pathname);
-    } else if (["vimeo.com", "www.vimeo.com"].includes(host)) {
-      provider = "Vimeo";
-      validPath = /^\/(?:\d+|groups\/[^/]+\/videos\/\d+|channels\/[^/]+\/\d+|showcase\/\d+\/video\/\d+|album\/\d+\/video\/\d+)\/?$/i.test(url.pathname);
-    } else if (host === "fb.watch") {
-      provider = "Facebook";
-      validPath = /^\/[A-Za-z0-9_-]+\/?$/.test(url.pathname);
-    } else if (["facebook.com", "www.facebook.com", "m.facebook.com"].includes(host)) {
-      provider = "Facebook";
-      const watch = /^\/(?:watch|video\.php)\/?$/i.test(url.pathname);
-      const videoPath = /^\/(?:reel\/\d+|share\/[vr]\/[A-Za-z0-9_-]+|videos\/(?:[^/]+\/)?\d+|[^/]+\/videos\/\d+)\/?$/i.test(url.pathname);
-      if (watch) {
-        const ids = url.searchParams.getAll("v");
-        validPath = ids.length === 1 && /^\d+$/.test(ids[0]);
-        if (validPath) url.search = new URLSearchParams({ v: ids[0] }).toString();
-      } else validPath = videoPath;
-    }
-
-    if (!provider || !validPath) return null;
-    if (!(provider === "Facebook" && url.search)) url.search = "";
-    url.hash = "";
-    return { provider, url: url.toString() };
-  } catch {
-    return null;
-  }
-}
-
-/** 사용자가 직접 붙여 넣은 공개 영상 링크를 검증된 다운로드 후보로 만듭니다. */
-export function publicVideoSource(value: string, helper = PUBLIC_MEDIA_HELPER): SourceVideo | null {
-  const normalized = normalizePublicVideoUrl(value);
-  if (!normalized) return null;
-  const pageUrl = normalized.url;
-  return {
-    id: `public:${pageUrl}`,
-    provider: normalized.provider,
-    title: `${normalized.provider} 공개 영상`,
-    author: "링크 제공자",
-    license: "플랫폼 이용약관",
-    licenseUrl: null,
-    reusable: false,
-    trusted: true,
-    pageUrl,
-    mediaUrl: helperMediaUrl(helper, pageUrl),
-    poster: null,
-    duration: null,
-    bytes: null,
-    relevance: 100,
-    uploadWeight: 1,
-  };
-}
-
-/** reusable: 재사용 가능한 라이선스만, any: 라이선스와 관계없이 공개된 영상 전체 */
+/** reusable: 재사용 가능한 라이선스만, any: 라이선스와 관계없이 공개된 영상 전진 */
 export type LicenseMode = "reusable" | "any";
 
 export interface SourceVideo {
@@ -101,9 +26,9 @@ export interface SourceVideo {
   reusable: boolean;
   pageUrl: string;
   mediaUrl: string;
-  /** 출처가 성인 콘텐츠로 표시한 영상 (예: Reddit NSFW 게시물) — 검열 비율 계산에 쓰고 받지는 않음 */
+  /** 출처가 성인 콘텐츠로 표시한 영상 (예: Reddit NSFW 게시물, Pornhub) — 검열 비율 계산에 쓰고 받지는 않음 */
   nsfw?: boolean;
-  /** 주제의 Commons 분류·Wikidata 대표 영상처럼 주제와 직접 연결된 영상 (이름이 없어도 관련 있다고 봄) */
+  /** 주제의 Commons 분류이·Wikidata 대표 영상처럼 주제와 직접 연결된 영상 (이름이 없어도 관련 있다고 봄) */
   trusted?: boolean;
   /** 분류·태그 등 검열에 함께 쓰는 설명 */
   tags?: string;
@@ -505,7 +430,7 @@ async function archiveQuery(q: string, limit: number, base: number, mode: Licens
 
 /**
  * 모든 출처를 함께 검색하고 관련도 순으로 정렬합니다.
- * YouTube는 로컬 도우미(`helper`)가 있을 때만, YouTube·Reddit은 "모든 공개 영상" 모드에서만 씁니다.
+ * YouTube는 로컬 도우미(`helper`)가 있을 때만, YouTube·Reddit·성인 사이트(NSFW)는 "모든 공개 영상" 모드에서만 씁니다.
  */
 /** 속도: "다시 만들기"처럼 같은 조건으로 곧바로 다시 검색하면 앞선 결과를 씁니다(오류 없이 끝난 검색만, 10분 동안). */
 const SEARCH_TTL = 10 * 60 * 1000;
@@ -518,12 +443,14 @@ export async function findSources(
   helper: string | null,
   signal?: AbortSignal,
   stockKeys: StockKeys = { pexels: "", pixabay: "" },
-  site: SearchSite = "auto"
+  /** 성인 사이트(NSFW 모드)도 찾을지. "모든 공개 영상" 모드 + NSFW 입력 + 도우미가 있을 때만 씁니다.
+   *  기본값은 주제를 해석할 때 쓴 검열 모드(resolveTopic의 options.nsfw)를 그대로 따릅니다. */
+  nsfw = Boolean(topic.nsfw)
 ): Promise<{ sources: SourceVideo[]; reports: SearchReport[] }> {
-  const key = JSON.stringify([topic, hints, mode, helper, stockKeys, site]);
+  const key = JSON.stringify([topic, hints, mode, helper, stockKeys, nsfw]);
   const cached = searches.get(key);
   if (cached && Date.now() - cached.at < SEARCH_TTL) return { sources: [...cached.sources], reports: cached.reports.map(r => ({ ...r })) };
-  const result = await searchAllSources(topic, hints, mode, helper, signal, stockKeys, site);
+  const result = await searchAllSources(topic, hints, mode, helper, signal, stockKeys, nsfw);
   // 키가 없어 못 쓴 출처(Pexels·Pixabay)는 다시 해도 같으므로 오류로 치지 않습니다.
   if (result.reports.every(r => !r.error || r.error === "API 키 필요")) searches.set(key, { at: Date.now(), ...result });
   return result;
@@ -536,7 +463,7 @@ async function searchAllSources(
   helper: string | null,
   signal: AbortSignal | undefined,
   stockKeys: StockKeys,
-  site: SearchSite
+  nsfw = false
 ): Promise<{ sources: SourceVideo[]; reports: SearchReport[] }> {
   const reports: SearchReport[] = [];
   const run = async (provider: Provider, search: (stats: SearchStats) => Promise<SourceVideo[]>) => {
@@ -553,18 +480,19 @@ async function searchAllSources(
     }
   };
   const social = mode === "any";
-  const selected = (provider: Provider) => site === "auto" || site === provider;
   const results = await Promise.all([
-    selected("YouTube") && social && helper ? run("YouTube", () => searchYouTube(topic, hints, helper, signal)) : Promise.resolve([]),
-    selected("Reddit") && social ? run("Reddit", stats => searchReddit(topic, hints, helper, signal, stats)) : Promise.resolve([]),
-    selected("Wikimedia Commons") ? run("Wikimedia Commons", stats => searchCommons(topic, hints, mode, signal, stats)) : Promise.resolve([]),
-    selected("Internet Archive") ? run("Internet Archive", stats => searchArchive(topic, hints, mode, signal, stats)) : Promise.resolve([]),
-    selected("Pexels") ? run("Pexels", stats => searchStock("pexels", topic, hints, stockKeys, signal, stats)) : Promise.resolve([]),
-    selected("Pixabay") ? run("Pixabay", stats => searchStock("pixabay", topic, hints, stockKeys, signal, stats)) : Promise.resolve([]),
-    selected("Mixkit") ? run("Mixkit", stats => searchStock("mixkit", topic, hints, stockKeys, signal, stats)) : Promise.resolve([]),
+    social && helper ? run("YouTube", () => searchYouTube(topic, hints, helper, signal)) : Promise.resolve([]),
+    social ? run("Reddit", stats => searchReddit(topic, hints, helper, signal, stats, nsfw)) : Promise.resolve([]),
+    // 성인 사이트는 NSFW 모드에서만, 도우미(yt-dlp)가 있을 때만 찾습니다.
+    social && nsfw && helper ? run("Pornhub", () => searchPornhub(topic, hints, helper, signal)) : Promise.resolve([]),
+    run("Wikimedia Commons", stats => searchCommons(topic, hints, mode, signal, stats)),
+    run("Internet Archive", stats => searchArchive(topic, hints, mode, signal, stats)),
+    run("Pexels", stats => searchStock("pexels", topic, hints, stockKeys, signal, stats)),
+    run("Pixabay", stats => searchStock("pixabay", topic, hints, stockKeys, signal, stats)),
+    run("Mixkit", stats => searchStock("mixkit", topic, hints, stockKeys, signal, stats)),
   ]);
   const unique = new Map<string, SourceVideo>();
-  for (const source of results.flat()) if ((site === "auto" || source.provider === site) && !unique.has(source.id)) unique.set(source.id, source);
+  for (const source of results.flat()) if (!unique.has(source.id)) unique.set(source.id, source);
   return { sources: rankSources([...unique.values()], topic), reports };
 }
 
