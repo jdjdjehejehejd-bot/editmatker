@@ -111,7 +111,15 @@ async function requestOnce(url, records, accept, deadline) {
     const timer = setTimeout(() => request.destroy(new Error("사이트 응답 시간이 초과됐어요.")), Math.max(1, deadline - Date.now()));
     const request = https.request(url, {
       method: "GET",
-      headers: { "User-Agent": "EditmatkerSiteSearch/1.0", Accept: accept },
+      headers: {
+        // 성인 사이트는 브라우저가 아닌 프로그램을 막아 버리므로 일반 브라우저로 보입니다.
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        Accept: accept,
+        "Accept-Language": "en-US,en;q=0.9",
+        "Upgrade-Insecure-Requests": "1",
+        // 성인 사이트는 연령 확인 쿠키가 없으면 403을 돌려줍니다.
+        Cookie: "age_verified=1; accessAgeDisclaimerPH=1; platform=pc",
+      },
       lookup: (_hostname, options, callback) => {
         if (options?.all) callback(null, [{ address: selected.address, family: selected.family }]);
         else callback(null, selected.address, selected.family);
