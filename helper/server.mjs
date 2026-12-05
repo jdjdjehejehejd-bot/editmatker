@@ -17,7 +17,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { lstat, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -32,7 +32,6 @@ const EXTRA_ARGS = (process.env.EDITMATKER_YTDLP_ARGS || "").split(/\s+/).filter
 // YouTube가 데이터센터 IP를 "봇이 아닌지 확인"으로 막을 때 로그인 쿠키가 있으면 통과합니다.
 const COOKIE_FILE = process.env.EDITMATKER_COOKIES || "/opt/render/cookies.txt";
 const USE_COOKIES = existsSync(COOKIE_FILE) && !EXTRA_ARGS.some(arg => arg.startsWith("--cookies"));
-if (USE_COOKIES) EXTRA_ARGS.push("--cookies", COOKIE_FILE);
 const CACHE_DIR = path.join(tmpdir(), "editmatker-cache");
 const CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_FILESIZE = "150M";
@@ -95,9 +94,24 @@ export function safeYtdlpDiagnostic(stderr) {
   return { exceptions: exceptions.slice(-8), frames: frames.slice(-12), flags };
 }
 
-function run(args, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(YTDLP, [...EXTRA_ARGS, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+async function run(args, timeoutMs) {
+  let cookieDir;
+  try {
+    let cookieArgs = [];
+    if (USE_COOKIES) {
+      // yt-dlp는 종료할 때 쿠키를 다시 쓴다. Secret File 대신 요청별 사본을 쓴다.
+      try {
+        cookieDir = await mkdtemp(path.join(tmpdir(), "editmatker-cookie-"));
+        const copy = path.join(cookieDir, "cookies.txt");
+        await writeFile(copy, await readFile(COOKIE_FILE), { mode: 0o600, flag: "wx" });
+        cookieArgs = ["--cookies", copy];
+      } catch {
+        console.error("[ytdlp]", JSON.stringify({ stage: "cookie_copy", code: "failed" }));
+        throw new Error("쿠키를 준비하지 못했어요.");
+      }
+    }
+    return await new Promise((resolve, reject) => {
+    const child = spawn(YTDLP, [...EXTRA_ARGS, ...cookieArgs, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -117,7 +131,10 @@ function run(args, timeoutMs) {
         reject(new Error("영상 처리에 실패했어요. 잠시 후 다시 시도해 주세요."));
       }
     });
-  });
+    });
+  } finally {
+    if (cookieDir) await rm(cookieDir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function ytdlpVersion() {

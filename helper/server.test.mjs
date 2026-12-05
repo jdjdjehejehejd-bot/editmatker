@@ -7,11 +7,19 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 const dir = mkdtempSync(path.join(tmpdir(), "editmatker-helper-"));
 const fake = path.join(dir, "yt-dlp");
 const versionCalls = path.join(dir, "version-calls.txt");
+const cookieSource = path.join(dir, "secret-cookies.txt");
+const cookieCopies = path.join(dir, "cookie-copies.txt");
 writeFileSync(versionCalls, "");
+writeFileSync(cookieSource, "cookie-fixture", { mode: 0o400 });
+writeFileSync(cookieCopies, "");
 writeFileSync(
   fake,
   `#!/usr/bin/env node
 const args = process.argv.slice(2);
+const fs = require("fs");
+const cookie = args[args.indexOf("--cookies") + 1];
+if (!args.includes("--cookies") || cookie === ${JSON.stringify(cookieSource)} || fs.readFileSync(cookie, "utf8") !== "cookie-fixture" || (fs.statSync(cookie).mode & 0o777) !== 0o600) process.exit(2);
+fs.appendFileSync(${JSON.stringify(cookieCopies)}, cookie + "\\n");
 if (args.includes("--version")) { require("fs").appendFileSync(${JSON.stringify(versionCalls)}, "x"); console.log("2099.01.01"); process.exit(0); }
 if (args.includes("--dump-single-json")) {
   if (args.some(arg => arg.includes("private-search-sentinel"))) {
@@ -28,6 +36,7 @@ setTimeout(() => console.log(out), 100);
 );
 chmodSync(fake, 0o755);
 process.env.EDITMATKER_YTDLP = fake;
+process.env.EDITMATKER_COOKIES = cookieSource;
 
 let server;
 let base;
@@ -99,6 +108,16 @@ describe("로컬 도우미", () => {
   it("YouTube 검색 결과를 정리해 돌려준다", async () => {
     const data = await (await fetch(`${base}/api/youtube/search?q=test`, vercel)).json();
     expect(data.entries[0]).toMatchObject({ id: "abc", title: "Clip", channel: "Ch", duration: 42, url: "https://www.youtube.com/watch?v=abc", thumbnail: "t.jpg" });
+  });
+
+  it("읽기 전용 쿠키 원본은 보존하고 동시 요청별 사본을 안전하게 삭제한다", async () => {
+    const responses = await Promise.all([fetch(`${base}/api/youtube/search?q=one`, vercel), fetch(`${base}/api/youtube/search?q=two`, vercel)]);
+    expect(responses.map(r => r.status)).toEqual([200, 200]);
+    const copies = readFileSync(cookieCopies, "utf8").trim().split("\n");
+    expect(new Set(copies).size).toBe(copies.length);
+    expect(copies.every(copy => !existsSync(copy))).toBe(true);
+    expect(readFileSync(cookieSource, "utf8")).toBe("cookie-fixture");
+    expect(lstatSync(cookieSource).mode & 0o777).toBe(0o400);
   });
 
   it("검색 실패의 안전한 예외·스택 정보만 기록하고 사용자 입력과 비밀을 숨긴다", async () => {
