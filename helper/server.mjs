@@ -244,6 +244,40 @@ async function searchYouTube(query, limit) {
   }));
 }
 
+// 성인 사이트: 검색 결과 페이지도 yt-dlp가 읽습니다. Pornhub는 브라우저 없이 직접 요청하면
+// 차단되는 경우가 있어, 실제 영상 받기와 같은 경로(yt-dlp)로 검색합니다.
+const ORIENTATION_WORDS = ["gay", "lesbian", "trans", "transgender", "shemale", "bisexual", "sissy"];
+
+/** 검색어가 제목에 들어 있는 결과를 앞세우고, 원치 않는 성별·지향 단어가 있는 결과는 뒤로 밀어냅니다. */
+export function rankAdultResults(entries, query) {
+  const tokens = String(query ?? "").toLocaleLowerCase().split(/[\s,;|]+/).map(t => t.trim()).filter(t => t.length >= 2);
+  const asked = String(query ?? "").toLocaleLowerCase();
+  if (!tokens.length) return entries;
+  const scored = entries.map(entry => {
+    const title = String(entry.title ?? "").toLocaleLowerCase();
+    const score = tokens.filter(t => title.includes(t)).length / tokens.length;
+    const penalty = ORIENTATION_WORDS.some(w => title.includes(w) && !asked.includes(w)) ? 1 : 0;
+    return { entry, score, penalty };
+  }).sort((a, b) => a.penalty - b.penalty || b.score - a.score);
+  const matched = scored.filter(item => item.score > 0 && item.penalty === 0);
+  return (matched.length ? matched : scored).map(item => item.entry);
+}
+
+async function searchPornhub(query) {
+  const out = await run(["--flat-playlist", "--dump-single-json", "--no-warnings", `https://www.pornhub.com/video/search?search=${encodeURIComponent(query)}`], 30_000, { includeAuth: false });
+  const data = JSON.parse(out);
+  const entries = [];
+  for (const entry of (data.entries ?? [])) {
+    if (!entry || typeof entry.url !== "string") continue;
+    const url = entry.url.replace(/^http:/, "https:");
+    const viewkey = new URL(url).searchParams.get("viewkey");
+    const title = String(entry.title ?? "").trim();
+    if (!viewkey || !title) continue;
+    entries.push({ id: `pornhub-${viewkey}`, url, pageUrl: url, title: title.slice(0, 240), description: "", relevance: 1 });
+  }
+  return { entries: rankAdultResults(entries, query).slice(0, 16), scanned: 1 };
+}
+
 async function searchReddit(query, limit) {
   const url = new URL("https://www.reddit.com/search.json");
   url.search = new URLSearchParams({ q: query, sort: "relevance", t: "all", type: "link", limit: String(limit), raw_json: "1", include_over_18: "off" }).toString();
@@ -445,7 +479,7 @@ export function createHelperServer({ siteSearcher = searchSite, siteMediaFetcher
 
     try {
       if (url.pathname === "/api/site/search") {
-        if (!origin || !isAllowedOrigin(origin)) return sendJson(res, 403, { error: "허용되지 않은 웹앱 주소예요." });
+        if (!origin || !isAllowedOrigin(origin)) return sendJson(res, 403, { error: "허용된 웹앱 주소예요." });
         const body = await readJsonBody(req);
         const siteUrl = String(body?.siteUrl ?? "").trim();
         const query = String(body?.query ?? "").trim().slice(0, 200);
@@ -456,7 +490,8 @@ export function createHelperServer({ siteSearcher = searchSite, siteMediaFetcher
         let result;
         if (cached && cached.expiresAt > Date.now()) result = cached.result;
         else {
-          result = await siteSearcher(siteUrl, query);
+          const host = new URL(siteUrl).hostname.toLowerCase();
+          result = ADULT_VIDEO_HOSTS.has(host) ? await searchPornhub(query) : await siteSearcher(siteUrl, query);
           const entries = [];
           for (const entry of (result.entries ?? []).slice(0, 16)) {
             if (!entry?.url || (!isSafeWebsiteUrl(entry.url) && !isAllowedMediaUrl(entry.url))) continue;
