@@ -215,8 +215,19 @@ export async function resolveTopic(query: string, signal?: AbortSignal, options:
   return info.topic;
 }
 
+/** 성인 요청에서 사전적 의미 그대로 검색해야 하는 단어들. 같은 철자의 다른 뜻(예: sex → 별자리 Sextans)이
+ *  위키데이터 검색에서 먼저 잡혀 엉뚱한 검색어가 되는 것을 막습니다. */
+const ADULT_DICTIONARY_WORDS = new Set([
+  "sex", "sexy", "sexual", "porn", "porno", "pornography", "nsfw", "nude", "nudes", "naked",
+  "hentai", "erotic", "xxx", "milf", "fetish", "bdsm", "섹스", "야스", "야동", "누드",
+]);
+
 async function resolveTopicOnce(query: string, signal: AbortSignal | undefined, options: ModerationOptions): Promise<{ topic: TopicInfo; ok: boolean }> {
   const fallback: TopicInfo = { query, label: query, englishLabel: null, description: null, commonsCategory: null, wikidataVideos: [], aliases: [], related: [] };
+  // 성인 요청에서 "sex"처럼 사전적인 단어는 그대로 검색합니다(별자리·인명 등 동음이의 항목을 쓰지 않음).
+  if (options.nsfw && ADULT_DICTIONARY_WORDS.has(query.trim().toLowerCase())) {
+    return { topic: { ...fallback, englishLabel: HANGUL.test(query) ? null : query.trim() }, ok: false };
+  }
   try {
     const id = await findEntityId(query, signal);
     // 못 찾은 것이 네트워크 오류 때문일 수도 있어 기억하지 않습니다.
