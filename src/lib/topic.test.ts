@@ -76,6 +76,24 @@ describe("resolveTopic", () => {
     expect(topic).toMatchObject({ label: "뉴진스", englishLabel: "NewJeans", commonsCategory: "NewJeans", aliases: ["NJZ"], related: ["Hanni", "Le Sserafim"] });
   });
 
+  it("바다 같은 일반 개념은 비슷한 문서(노을 등)를 관련 주제로 쓰지 않는다", async () => {
+    vi.stubGlobal("fetch", async (input: string) => {
+      const url = new URL(input);
+      const p = url.searchParams;
+      if (p.get("action") === "wbsearchentities") return Response.json({ search: [{ id: "Q165" }] });
+      if (p.get("action") === "wbgetentities" && p.get("ids") === "Q165") {
+        return Response.json({ entities: { Q165: { labels: { ko: { value: "바다" }, en: { value: "sea" } }, claims: { P279: [item("Q15324")] }, sitelinks: { enwiki: { title: "Sea" } } } } });
+      }
+      if (p.get("action") === "wbgetentities") return Response.json({ entities: { Q15324: { labels: { en: { value: "body of water" } } } } });
+      if (p.get("list") === "search") return Response.json({ query: { search: [{ title: "Sunset" }, { title: "Ocean" }] } });
+      return new Response("not found", { status: 404 });
+    });
+    const topic = await resolveTopic("Sea");
+    expect(topic.englishLabel).toBe("sea");
+    expect(topic.related).toEqual([]);
+    expect(expandQueries(topic, []).map(q => q.q).join(" ").toLowerCase()).not.toContain("sunset");
+  });
+
   it("Wikipedia 본문 검색에 이름이 다른 문서가 걸리면 쓰지 않고 입력값 그대로", async () => {
     vi.stubGlobal("fetch", async (input: string) => {
       const url = new URL(input);
