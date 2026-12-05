@@ -1,0 +1,9 @@
+node_modules
+dist
+server-dist
+.git
+.gitignore
+.prettierrc
+.prettierignore
+Dockerfile
+render.yaml
