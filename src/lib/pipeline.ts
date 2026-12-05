@@ -16,7 +16,7 @@ import { downloadTrack, findFreeMusic, rememberTrack, trackCredit, type FreeTrac
 import { countKeywordHits } from "./style";
 import { allocateSlots, combinedTitle, createTopicMatcher, expandQueries, mentionsSports, parseTopicInput } from "./topic";
 import type { StockKeys } from "./stock";
-import { describeError, downloadSource, findSources, REASON, summarizeReports, resolveTopic, uploadedSource, type LicenseMode, type SearchReport, type SourceVideo, type TopicInfo } from "./sources";
+import { describeError, downloadSource, findSources, MAX_PUBLIC_VIDEO_URLS, publicVideoSource, REASON, summarizeReports, resolveTopic, uploadedSource, type LicenseMode, type SearchReport, type SourceVideo, type TopicInfo } from "./sources";
 import { applyProfile, buildProfile, describeProfile, type ReferenceAnalysis, type StyleProfile } from "./learn";
 import { analyzeReference } from "./reference";
 import { searchReferenceEdits } from "./social";
@@ -66,6 +66,8 @@ export interface PipelineInput {
   referenceFiles: File[];
   /** 편집에 쓸 영상을 직접 올린 파일 (주제 없이 이것만으로도 만들 수 있음) */
   uploadFiles?: File[];
+  /** TikTok·X·Vimeo·Facebook의 공개 영상 페이지 링크 */
+  videoUrls?: string[];
   /** 올린 파일마다 가중치 (uploadFiles와 같은 순서, 기본 ×1) */
   uploadWeights?: number[];
   /** 영상을 찾지 않고 올린 영상만 편집 (주제는 제목·스타일·참고 에딧 학습에만 씀) */
@@ -162,7 +164,12 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
   preloadClassifier(policy);
   let specs = parseTopicInput(input.topic);
   const uploads = (input.uploadFiles ?? []).slice(0, MAX_UPLOADS);
-  if (!specs.length && !uploads.length && !input.features.trim()) throw new Error("주제를 입력하거나 편집할 영상을 올려 주세요.");
+  const rawVideoUrls = (input.videoUrls ?? []).map(url => url.trim()).filter(Boolean);
+  if (uploads.length + rawVideoUrls.length > MAX_PUBLIC_VIDEO_URLS) throw new Error(`직접 올린 영상과 링크는 합쳐 최대 ${MAX_PUBLIC_VIDEO_URLS}개까지 넣을 수 있어요.`);
+  const publicSources = rawVideoUrls.map(url => publicVideoSource(url, input.helper ?? undefined));
+  if (publicSources.some(source => !source)) throw new Error("지원하는 공개 영상 링크가 아니에요. TikTok, X, Vimeo, Facebook의 영상 주소를 확인해 주세요.");
+  const validPublicSources = [...new Map(publicSources.filter((source): source is SourceVideo => Boolean(source)).map(source => [source.id, source])).values()];
+  if (!specs.length && !uploads.length && !validPublicSources.length && !input.features.trim()) throw new Error("주제나 특징·분위기를 입력하거나, 편집할 영상·공개 링크를 추가해 주세요.");
   // 주제를 비웠으면 알아서 고릅니다.
   // 1) 특징·분위기 문장에 나오는 대상(예: "뉴진스 무대 장면 위주로" → 뉴진스)
   // 2) 영상만 올렸으면 올린 영상(파일 이름 → 장면)
@@ -197,7 +204,7 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
   let broadened: string | null = null;
   const addNote = (note: string) => (broadened = broadened ? `${broadened} · ${note}` : note);
   let moodFallback: { term: string; label: string } | null = null;
-  if (!specs.length && !uploads.length) {
+  if (!specs.length && !uploads.length && !validPublicSources.length) {
     // 스타일만 적어 찾을 대상이 없어도 멈추지 않고, 분위기에 어울리는 영상(풍경·도시 야경 등)으로 만듭니다.
     const fallback = MOOD_FOOTAGE[style.mood];
     moodFallback = fallback;
@@ -229,7 +236,7 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
   const queriesFor = (info: TopicInfo) =>
     input.licenseMode === "any" ? expandQueries(info, style.searchHints).map(q => q.q) : [info.englishLabel ?? info.label, ...(info.related ?? []).slice(0, 3)];
   // "올린 영상만 편집"이면 영상을 찾지 않습니다(올린 영상이 있을 때만).
-  const searching = !(input.uploadsOnly && uploads.length);
+  const searching = !(input.uploadsOnly && (uploads.length || validPublicSources.length));
 
   // 주제마다 쓸 수 있는 후보를 고릅니다(검열·관련성). 여러 주제에 같은 영상이 걸리면 아래에서 한 주제에만 줍니다.
   const censoredIds = new Set<string>();
@@ -338,7 +345,7 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
     if (hasUsable()) addNote("제목에 이름이 나오는 영상이 없어, 검색에 걸린 영상 중 가까운 것으로 만들었어요");
   }
   // 직접 올린 영상은 하나의 "주제"처럼 다룹니다. 주제와 함께 쓰면 편집의 절반을 차지합니다.
-  const uploadTopic: TopicResult | null = uploads.length
+  const uploadTopic: TopicResult | null = uploads.length || validPublicSources.length
     ? {
         info: {
           query: UPLOAD_LABEL,
@@ -355,14 +362,15 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
         // ×1 = 찾은 영상 하나와 같은 비중. 여기서는 고른 영상 수로 어림하고, 실제로 받은 수로 아래에서 다시 맞춥니다.
         weight: uploadGroupWeight(
           specs.reduce((sum, spec) => sum + spec.weight, 0),
-          uploads.map((_, i) => sanitizeWeight(input.uploadWeights?.[i] ?? 1)),
+          [...uploads.map((_, i) => sanitizeWeight(input.uploadWeights?.[i] ?? 1)), ...validPublicSources.map(source => source.uploadWeight ?? 1)],
           searching && specs.length ? input.sourceCount : 0
         ),
         queries: [],
         // 가중치가 큰 파일부터 받아, 칸이 모자라도 중요한 영상이 먼저 들어가게 합니다.
-        candidates: uploads
-          .map((file, i) => uploadedSource(file, i, sanitizeWeight(input.uploadWeights?.[i] ?? 1)))
-          .sort((a, b) => (b.uploadWeight ?? 1) - (a.uploadWeight ?? 1)),
+        candidates: [
+          ...uploads.map((file, i) => uploadedSource(file, i, sanitizeWeight(input.uploadWeights?.[i] ?? 1))),
+          ...validPublicSources,
+        ].sort((a, b) => (b.uploadWeight ?? 1) - (a.uploadWeight ?? 1)),
         reports: [],
         irrelevant: 0,
       }
@@ -388,7 +396,7 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
   // 썸네일을 읽을 수 없거나(CORS) 모델을 못 받으면 하지 않고 그대로 진행합니다.
   let uploadProfile: Float32Array | null = null;
   let topicProfile: Float32Array | null = null;
-  if (uploadTopic && searching && online.length) {
+  if (uploadTopic && uploads.length && searching && online.length) {
     events.step("search", "올린 영상과 닮은 영상을 고르는 중");
     try {
       // 속도: 올린 영상 장면 뽑기와 모든 주제의 썸네일 받기를 동시에 하고, 모델은 한 번(배치)만 돌립니다.
@@ -472,9 +480,10 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
 
   // 영상 칸을 주제 비중대로 나눕니다. 주제가 많으면 주제마다 최소 1개는 받습니다.
   // 직접 올린 영상은 모두 쓰고, 검색한 영상 칸은 그만큼 줄입니다(검색 주제가 있으면 최소 2칸).
-  const onlineSlots = online.length ? Math.min(Math.max(input.sourceCount, online.length), Math.max(2, MAX_TOTAL_SOURCES - uploads.length)) : 0;
-  const slots = uploads.length + onlineSlots;
-  const quota = [...(uploadTopic ? [uploads.length] : []), ...(online.length ? allocateSlots(online.map(t => t.weight), onlineSlots) : [])];
+  const manualSourceCount = uploads.length + validPublicSources.length;
+  const onlineSlots = online.length ? Math.min(Math.max(input.sourceCount, online.length), Math.max(2, MAX_TOTAL_SOURCES - manualSourceCount)) : 0;
+  const slots = manualSourceCount + onlineSlots;
+  const quota = [...(uploadTopic ? [manualSourceCount] : []), ...(online.length ? allocateSlots(online.map(t => t.weight), onlineSlots) : [])];
   const totalWeight = active.reduce((sum, t) => sum + t.weight, 0);
 
   const loaded: LoadedSource[] = [];

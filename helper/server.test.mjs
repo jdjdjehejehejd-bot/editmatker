@@ -9,17 +9,28 @@ const fake = path.join(dir, "yt-dlp");
 const versionCalls = path.join(dir, "version-calls.txt");
 const cookieSource = path.join(dir, "secret-cookies.txt");
 const cookieCopies = path.join(dir, "cookie-copies.txt");
+const externalAuthCalls = path.join(dir, "external-auth-calls.txt");
 writeFileSync(versionCalls, "");
 writeFileSync(cookieSource, "cookie-fixture", { mode: 0o400 });
 writeFileSync(cookieCopies, "");
+writeFileSync(externalAuthCalls, "");
 writeFileSync(
   fake,
   `#!/usr/bin/env node
 const args = process.argv.slice(2);
 const fs = require("fs");
-const cookie = args[args.indexOf("--cookies") + 1];
-if (!args.includes("--cookies") || cookie === ${JSON.stringify(cookieSource)} || fs.readFileSync(cookie, "utf8") !== "cookie-fixture" || (fs.statSync(cookie).mode & 0o777) !== 0o600) process.exit(2);
-fs.appendFileSync(${JSON.stringify(cookieCopies)}, cookie + "\\n");
+const siteUrl = args.find(arg => arg.startsWith("https://"));
+const host = siteUrl ? new URL(siteUrl).hostname : "";
+const external = ["tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com", "x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "vimeo.com", "www.vimeo.com", "facebook.com", "www.facebook.com", "m.facebook.com", "fb.watch"].includes(host);
+const authFlags = ["--cookies", "--cookies-from-browser", "--username", "--password", "--twofactor", "--netrc", "--netrc-location", "--ap-mso", "--ap-username", "--ap-password"];
+if (external) {
+  if (args.some(arg => authFlags.some(flag => arg === flag || arg.startsWith(flag + "=")))) process.exit(3);
+  fs.appendFileSync(${JSON.stringify(externalAuthCalls)}, "clean\\n");
+} else {
+  const cookie = args[args.indexOf("--cookies") + 1];
+  if (!args.includes("--cookies") || cookie === ${JSON.stringify(cookieSource)} || fs.readFileSync(cookie, "utf8") !== "cookie-fixture" || (fs.statSync(cookie).mode & 0o777) !== 0o600) process.exit(2);
+  fs.appendFileSync(${JSON.stringify(cookieCopies)}, cookie + "\\n");
+}
 if (args.includes("--version")) { require("fs").appendFileSync(${JSON.stringify(versionCalls)}, "x"); console.log("2099.01.01"); process.exit(0); }
 if (args.includes("--dump-single-json")) {
   if (args.some(arg => arg.includes("private-search-sentinel"))) {
@@ -67,6 +78,28 @@ describe("로컬 도우미", () => {
     expect(helper.isAllowedMediaUrl("http://www.youtube.com/watch?v=a")).toBe(false);
     expect(helper.isAllowedMediaUrl("https://youtube.com.evil.example/")).toBe(false);
     expect(helper.isAllowedMediaUrl("file:///etc/passwd")).toBe(false);
+    for (const url of [
+      "https://www.tiktok.com/@maker/video/123456789",
+      "https://vm.tiktok.com/abc_123",
+      "https://x.com/maker/status/123456789",
+      "https://twitter.com/i/web/status/123456789",
+      "https://vimeo.com/123456789",
+      "https://www.facebook.com/watch/?v=123456789",
+      "https://fb.watch/abc_123",
+    ]) expect(helper.isAllowedMediaUrl(url)).toBe(true);
+    for (const url of [
+      "http://www.tiktok.com/@maker/video/123456789",
+      "https://www.tiktok.com.evil.example/@maker/video/123456789",
+      "https://tiktok.com/@maker",
+      "https://x.com.evil.example/maker/status/123",
+      "https://vimeo.com/123/secret",
+      "https://facebook.com/watch/?v=123&access_token=secret",
+      "https://facebook.com/profile.php?id=123",
+      "https://www.instagram.com/reel/123/",
+      "https://user:pass@vimeo.com/123",
+      "https://vimeo.com:443/123",
+      "javascript:alert(1)",
+    ]) expect(helper.isAllowedMediaUrl(url)).toBe(false);
   });
 
   it("임시 디렉터리의 할당 블록을 합산하고 링크를 중복 계산하지 않는다", async () => {
@@ -160,6 +193,16 @@ describe("로컬 도우미", () => {
     expect(first.headers.get("content-type")).toBe("video/mp4");
     expect(second.status).toBe(200);
     expect(await Promise.all([first.text(), second.text()])).toEqual(["FAKEVIDEO", "FAKEVIDEO"]);
+    await vi.waitFor(() => {
+      const created = existsSync(cache) ? readdirSync(cache).filter(name => !before.has(name)) : [];
+      expect(created).toEqual([]);
+    });
+    writeFileSync(externalAuthCalls, "");
+    const publicUrl = "https://www.tiktok.com/@maker/video/123456789";
+    const external = await fetch(`${base}/api/media?url=${encodeURIComponent(publicUrl)}`, vercel);
+    expect(external.status).toBe(200);
+    expect(await external.text()).toBe("FAKEVIDEO");
+    expect(readFileSync(externalAuthCalls, "utf8")).toBe("clean\n");
     await vi.waitFor(() => {
       const created = existsSync(cache) ? readdirSync(cache).filter(name => !before.has(name)) : [];
       expect(created).toEqual([]);

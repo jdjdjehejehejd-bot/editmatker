@@ -53,11 +53,39 @@ export function isAllowedOrigin(origin) {
   return Boolean(origin) && (EXTRA_ORIGINS.includes(origin) || ORIGIN_PATTERNS.some(re => re.test(origin)));
 }
 
-/** yt-dlp에 넘길 수 있는 주소는 YouTube·Reddit의 https 주소뿐입니다. */
+const PUBLIC_VIDEO_HOSTS = new Set([
+  "tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com",
+  "x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com",
+  "vimeo.com", "www.vimeo.com",
+  "facebook.com", "www.facebook.com", "m.facebook.com", "fb.watch",
+]);
+
+/** TikTok·X·Vimeo·Facebook의 공개 동영상 페이지만 통과시킵니다. */
+export function isPublicExternalVideoUrl(url) {
+  const host = url.hostname.toLowerCase();
+  if (!PUBLIC_VIDEO_HOSTS.has(host) || url.hash) return false;
+  const path = url.pathname;
+  if (["tiktok.com", "www.tiktok.com", "m.tiktok.com"].includes(host)) return /^\/@[^/]+\/video\/\d+\/?$/.test(path) && !url.search;
+  if (["vm.tiktok.com", "vt.tiktok.com"].includes(host) || host === "fb.watch") return /^\/[A-Za-z0-9_-]+\/?$/.test(path) && !url.search;
+  if (["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"].includes(host)) return /^\/(?:[^/]+\/status\/\d+|i\/(?:web\/)?status\/\d+)\/?$/i.test(path) && !url.search;
+  if (["vimeo.com", "www.vimeo.com"].includes(host)) return /^\/(?:\d+|groups\/[^/]+\/videos\/\d+|channels\/[^/]+\/\d+|showcase\/\d+\/video\/\d+|album\/\d+\/video\/\d+)\/?$/i.test(path) && !url.search;
+  if (["facebook.com", "www.facebook.com", "m.facebook.com"].includes(host)) {
+    if (/^\/(?:watch|video\.php)\/?$/i.test(path)) {
+      const ids = url.searchParams.getAll("v");
+      return ids.length === 1 && /^\d+$/.test(ids[0]) && [...url.searchParams.keys()].every(key => key === "v");
+    }
+    return /^\/(?:reel\/\d+|share\/[vr]\/[A-Za-z0-9_-]+|videos\/(?:[^/]+\/)?\d+|[^/]+\/videos\/\d+)\/?$/i.test(path) && !url.search;
+  }
+  return false;
+}
+
+/** yt-dlp에는 명시된 공개 영상 URL 또는 기존 YouTube·Reddit 주소만 넘깁니다. */
 export function isAllowedMediaUrl(value) {
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
+    const authority = /^https:\/\/([^/?#]+)/i.exec(value)?.[1] ?? "";
+    if (url.protocol !== "https:" || url.username || url.password || url.port || authority.includes(":")) return false;
+    if (isPublicExternalVideoUrl(url)) return true;
     return ["youtube.com", "youtu.be", "reddit.com", "redd.it"].some(host => url.hostname === host || url.hostname.endsWith(`.${host}`));
   } catch {
     return false;
@@ -94,11 +122,11 @@ export function safeYtdlpDiagnostic(stderr) {
   return { exceptions: exceptions.slice(-8), frames: frames.slice(-12), flags };
 }
 
-async function run(args, timeoutMs) {
+async function run(args, timeoutMs, { includeAuth = true } = {}) {
   let cookieDir;
   try {
     let cookieArgs = [];
-    if (USE_COOKIES) {
+    if (includeAuth && USE_COOKIES) {
       // yt-dlp는 종료할 때 쿠키를 다시 쓴다. Secret File 대신 요청별 사본을 쓴다.
       try {
         cookieDir = await mkdtemp(path.join(tmpdir(), "editmatker-cookie-"));
@@ -111,7 +139,7 @@ async function run(args, timeoutMs) {
       }
     }
     return await new Promise((resolve, reject) => {
-    const child = spawn(YTDLP, [...EXTRA_ARGS, ...cookieArgs, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(YTDLP, [...(includeAuth ? EXTRA_ARGS : []), ...cookieArgs, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -211,6 +239,8 @@ async function searchReddit(query, limit) {
 const mediaTransfers = new Map();
 
 async function downloadMedia(mediaUrl, outputPrefix) {
+  const parsed = new URL(mediaUrl);
+  const includeAuth = !isPublicExternalVideoUrl(parsed);
   await mkdir(CACHE_DIR, { recursive: true });
   const out = await run(
     [
@@ -224,7 +254,8 @@ async function downloadMedia(mediaUrl, outputPrefix) {
       "--print", "after_move:filepath",
       mediaUrl,
     ],
-    5 * 60_000
+    5 * 60_000,
+    { includeAuth }
   );
   const file = out.trim().split("\n").filter(Boolean).pop();
   if (!file || !existsSync(file)) throw new Error("영상이 너무 길거나 커서 받지 않았어요.");
@@ -368,7 +399,7 @@ export function createHelperServer() {
           const proxied = await api.media(toRequest(req, url));
           if (proxied.status !== 400) return await pipeWebResponse(res, proxied);
         }
-        if (!isAllowedMediaUrl(mediaUrl)) return sendJson(res, 400, { error: "YouTube·Reddit 주소만 받을 수 있어요." });
+        if (!isAllowedMediaUrl(mediaUrl)) return sendJson(res, 400, { error: "지원하는 공개 영상 주소만 받을 수 있어요." });
         const { file, release } = await acquireMedia(mediaUrl);
         let released = false;
         const cleanup = () => {

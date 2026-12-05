@@ -14,7 +14,7 @@ import { checkUserInput, isNsfwRequested, isTextAllowed } from "./lib/moderation
 import { BUILTIN_PRESETS, loadPresets, matchesPreset, savePresets, upsertPreset, type Preset, type PresetSettings } from "./lib/presets";
 import { parseTopicInput, type TopicSpec } from "./lib/topic";
 import { describeProfile } from "./lib/learn";
-import type { LicenseMode, SourceVideo } from "./lib/sources";
+import { MAX_PUBLIC_VIDEO_URLS, normalizePublicVideoUrl, type LicenseMode, type SourceVideo } from "./lib/sources";
 import {
   applyOverrides,
   EFFECT_LABEL,
@@ -87,6 +87,9 @@ export default function App() {
   const [overrides, setOverrides] = useState<StyleOverrides>({});
   const [referenceFiles, setReferenceFiles] = useState<File[]>([]);
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [videoUrlsText, setVideoUrlsText] = useState("");
+  const videoUrlsRef = useRef<HTMLTextAreaElement>(null);
+  const pastedVideoUrlCount = videoUrlsText.trim().split(/\s+/).filter(Boolean).length;
   // 올린 파일마다 가중치 (파일 이름·크기로 기억해서, 다시 골라도 유지)
   const [uploadWeights, setUploadWeights] = useState<Record<string, number>>({});
   const weightOf = (file: File) => uploadWeights[uploadKey(file)] ?? 1;
@@ -96,7 +99,7 @@ export default function App() {
   const patchOverlay = (patch: Partial<OverlaySettings>) => setOverlay(current => ({ ...current, ...patch }));
   const patchText = (index: number, patch: Partial<TextOverlay>) => setOverlay(current => ({ ...current, texts: current.texts.map((t, i) => (i === index ? { ...t, ...patch } : t)) }));
   // 주제가 비어 있어도 특징·분위기에 내용이 있으면 거기서 주제를 골라 만듭니다.
-  const canStart = Boolean(topic.trim() || uploadFiles.length || features.trim());
+  const canStart = Boolean(topic.trim() || uploadFiles.length || videoUrlsText.trim() || features.trim());
   // 주제를 비우고 영상을 올렸으면 주제를 고를 때 쓸 모델을 미리 받아 둡니다(파일 이름으로 정해지면 받지 않음).
   // 주제를 비우고 올리면 비슷한 주제를 골라 섞으므로(고르면), 비율 안내도 그걸 가정합니다.
   const needsTopicGuess = !topic.trim() && uploadFiles.length > 0;
@@ -248,11 +251,26 @@ export default function App() {
     // 화면에 실제로 적혀 있는 글자를 기준으로 합니다(입력값이 상태에 늦게 들어오는 키보드 대비).
     const typedTopic = (topicRef.current?.value ?? topic).trim();
     const typedFeatures = featuresRef.current?.value ?? features;
+    const typedVideoUrlsText = videoUrlsRef.current?.value ?? videoUrlsText;
+    const requestedVideoUrls = [...new Set(typedVideoUrlsText.trim().split(/\s+/).filter(Boolean))];
+    const normalizedVideoUrls = requestedVideoUrls.map(value => normalizePublicVideoUrl(value)?.url ?? null);
     if (typedTopic !== topic.trim()) setTopic(topicRef.current?.value ?? topic);
     if (typedFeatures !== features) setFeatures(typedFeatures);
-    if (!typedTopic && !uploadFiles.length && !typedFeatures.trim()) {
+    if (typedVideoUrlsText !== videoUrlsText) setVideoUrlsText(typedVideoUrlsText);
+    if (uploadFiles.length + requestedVideoUrls.length > MAX_PUBLIC_VIDEO_URLS) {
+      setStartHint(`직접 올린 영상과 링크는 합쳐 최대 ${MAX_PUBLIC_VIDEO_URLS}개까지 넣을 수 있어요.`);
+      return;
+    }
+    if (normalizedVideoUrls.some(url => !url)) {
+      setStartHint("TikTok, X, Vimeo, Facebook의 공개 영상 링크를 붙여 넣어 주세요.");
+      setTab("source");
+      videoUrlsRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      videoUrlsRef.current?.focus();
+      return;
+    }
+    if (!typedTopic && !uploadFiles.length && !requestedVideoUrls.length && !typedFeatures.trim()) {
       // 예전에는 버튼이 조용히 비활성이라 눌러도 아무 일이 없었습니다. 이제 이유를 알려 주고 주제 칸으로 옮겨 줍니다.
-      setStartHint("주제나 특징·분위기를 입력하거나, 편집할 영상을 올려 주세요.");
+      setStartHint("주제·느낌을 입력하거나 영상 파일·공개 링크를 추가해 주세요.");
       setTab("source");
       topicRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
       topicRef.current?.focus();
@@ -290,7 +308,7 @@ export default function App() {
       // 도우미를 페이지를 연 뒤에 켰을 수도 있으니 시작할 때 다시 확인합니다.
       const currentHelper = !isMobile && rememberedHelper() ? await connectHelper() : helper;
       const pipeline = await runPipeline(
-        { topic: typedTopic, features: typedFeatures, seconds, sourceCount, musicFile, musicStyle, freeMusic, styleOverrides: overrides, licenseMode, stockKeys, learnOnline, referenceFiles, uploadFiles, uploadWeights: uploadFiles.map(weightOf), uploadsOnly, showCredits: overlay.showCredits, title: overlay.title, helper: currentHelper.ytDlp ? currentHelper.base : null },
+        { topic: typedTopic, features: typedFeatures, seconds, sourceCount, musicFile, musicStyle, freeMusic, styleOverrides: overrides, licenseMode, stockKeys, learnOnline, referenceFiles, uploadFiles, videoUrls: normalizedVideoUrls.filter((url): url is string => Boolean(url)), uploadWeights: uploadFiles.map(weightOf), uploadsOnly, showCredits: overlay.showCredits, title: overlay.title, helper: currentHelper.ytDlp ? currentHelper.base : null },
         {
           step: (id, detail, ratio) => setStep({ id, detail, ratio }),
           candidates: setCandidates,
@@ -340,7 +358,7 @@ export default function App() {
 
   /** 입력을 잠깐 저장해 두고 새로고침합니다(올린 파일은 브라우저가 보관할 수 없어 다시 골라야 함). */
   const reloadKeepingInputs = () => {
-    saveDraft({ topic: topicRef.current?.value ?? topic, features: featuresRef.current?.value ?? features, seconds, aspect, sourceCount, licenseMode, musicStyle, freeMusic, overrides, overlay, framing, uploadsOnly, learnOnline });
+    saveDraft({ topic: topicRef.current?.value ?? topic, features: featuresRef.current?.value ?? features, videoUrls: videoUrlsRef.current?.value ?? videoUrlsText, seconds, aspect, sourceCount, licenseMode, musicStyle, freeMusic, overrides, overlay, framing, uploadsOnly, learnOnline });
     location.reload();
   };
 
@@ -350,6 +368,7 @@ export default function App() {
     if (!draft) return;
     if (typeof draft.topic === "string") setTopic(draft.topic);
     if (typeof draft.features === "string") setFeatures(draft.features);
+    if (typeof draft.videoUrls === "string") setVideoUrlsText(draft.videoUrls);
     if (typeof draft.seconds === "number") setSeconds(draft.seconds);
     if (typeof draft.aspect === "string") setAspect(draft.aspect as Aspect);
     if (typeof draft.sourceCount === "number") setSourceCount(Math.min(draft.sourceCount, LIMITS.maxSources));
@@ -432,7 +451,7 @@ export default function App() {
   const overallRatio = status === "done" ? 1 : stepIndex < 0 ? 0 : (stepIndex + (step?.ratio ?? 0)) / STEPS.length;
   const musicSummary = musicFile ? "내 음악" : freeMusic ? "무료 음악" : musicStyle === "auto" ? "자동 작곡" : `${MUSIC_STYLE_LABEL[musicStyle]} 작곡`;
   const tabSummary: Record<PanelTab, string> = {
-    source: uploadFiles.length ? `영상 ${uploadFiles.length}` : topicSpecs.length ? `${topicSpecs.length}개 주제` : "",
+    source: uploadFiles.length || pastedVideoUrlCount ? `영상 ${uploadFiles.length + pastedVideoUrlCount}` : topicSpecs.length ? `${topicSpecs.length}개 주제` : "",
     style: hasOverrides ? "직접" : "자동",
     text: overlay.texts.length ? `${overlay.texts.length}` : "",
     music: musicFile ? "내 음악" : "",
@@ -553,24 +572,40 @@ export default function App() {
               </section>
 
               <section className="input-group" aria-labelledby="video-heading">
-                <div className="group-heading"><span>2</span><h2 id="video-heading">내 영상 추가</h2><em>선택</em></div>
+                <div className="group-heading"><span>2</span><h2 id="video-heading">영상 추가</h2><em>선택</em></div>
+                <label className="field">
+                  <span className="label">공개 영상 링크 <em className="optional">선택</em></span>
+                  <textarea
+                    ref={videoUrlsRef}
+                    className="input"
+                    value={videoUrlsText}
+                    onChange={e => {
+                      setVideoUrlsText(e.target.value);
+                      setStartHint(null);
+                    }}
+                    rows={2}
+                    maxLength={2000}
+                    placeholder="영상 링크를 붙여넣기 · 한 줄에 하나"
+                  />
+                  <small className="hint">TikTok · X · Vimeo · Facebook 공개 영상만 · 파일 포함 최대 {MAX_PUBLIC_VIDEO_URLS}개</small>
+                </label>
                 <FilePick
                   accept="video/*"
                   multiple
-                  max={MAX_UPLOADS}
+                  max={Math.max(0, MAX_UPLOADS - pastedVideoUrlCount)}
                   files={uploadFiles}
                   onChange={setUploadFiles}
                   weightOf={weightOf}
                   onWeight={(file, weight) => setUploadWeights(current => ({ ...current, [uploadKey(file)]: weight }))}
-                  shares={uploadShares(uploadFiles.map(weightOf), !uploadsOnly && (topicSpecs.length || needsTopicGuess) ? sourceCount : 0)}
+                  shares={uploadShares(uploadFiles.map(weightOf), (!uploadsOnly && (topicSpecs.length || needsTopicGuess) ? sourceCount : 0) + pastedVideoUrlCount)}
                   label="영상 파일 선택"
                   drop
-                  hint={`직접 고르기 · 최대 ${MAX_UPLOADS}개`}
+                  hint={`직접 고르기 · 파일·링크 합쳐 최대 ${MAX_UPLOADS}개`}
                 />
-                {uploadFiles.length > 0 && (
+                {(uploadFiles.length > 0 || pastedVideoUrlCount > 0) && (
                   <label className="toggle">
                     <input type="checkbox" checked={uploadsOnly} onChange={e => setUploadsOnly(e.target.checked)} />
-                    <span>올린 영상만 사용하기</span>
+                    <span>추가한 영상만 사용하기</span>
                   </label>
                 )}
               </section>
@@ -594,15 +629,15 @@ export default function App() {
                     {framing === "auto" ? "장면에 맞춰 자동으로 채워요." : framing === "fill" ? "화면을 채우고 넘치는 부분은 잘라요." : "원본 전체를 보여 줘요."}
                   </small>
                 </div>
-                {uploadFiles.length > 0 && (uploadsOnly || !topic.trim()) ? (
+                {(uploadFiles.length > 0 || pastedVideoUrlCount > 0) && (uploadsOnly || !topic.trim()) ? (
                   <div className="field">
                     <span className="label">영상 수</span>
-                    <small className="hint">올린 영상 {uploadFiles.length}개만 써요</small>
+                    <small className="hint">추가한 영상 {uploadFiles.length + pastedVideoUrlCount}개만 써요</small>
                   </div>
                 ) : (
                   <label className="field">
                     <span className="label">
-                      찾을 영상 수 <b>{uploadFiles.length ? `${sourceCount}개 + 올린 영상 ${uploadFiles.length}개` : `${sourceCount}개`}</b>
+                      찾을 영상 수 <b>{uploadFiles.length || pastedVideoUrlCount ? `${sourceCount}개 + 추가한 영상 ${uploadFiles.length + pastedVideoUrlCount}개` : `${sourceCount}개`}</b>
                     </span>
                     <input className="range" type="range" min={2} max={LIMITS.maxSources} value={sourceCount} onChange={e => setSourceCount(Number(e.target.value))} style={{ "--fill": `${((sourceCount - 2) / (LIMITS.maxSources - 2)) * 100}%` } as CSSProperties} />
                   </label>

@@ -6,6 +6,8 @@ import { describeError, type SearchStats, type SourceVideo } from "./sources";
 import { createTopicMatcher, expandQueries, type SearchQuery, type TopicInfo } from "./topic";
 
 export const DEFAULT_HELPER = "http://localhost:8787";
+/** 외부 공개 영상 링크를 yt-dlp로 처리하는 배포된 미디어 도우미 */
+export const PUBLIC_MEDIA_HELPER = "https://editmatker.onrender.com";
 const MIN_DURATION = 3;
 const MAX_DURATION = 25 * 60;
 

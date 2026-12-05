@@ -4,13 +4,85 @@
 
 import { LIMITS } from "./device";
 import { fetchWithTimeout, withTimeout } from "./net";
-import { proxyBase, searchReddit, searchYouTube } from "./social";
+import { helperMediaUrl, proxyBase, PUBLIC_MEDIA_HELPER, searchReddit, searchYouTube } from "./social";
 import { searchStock, type StockKeys } from "./stock";
 import { topicNames, type TopicInfo } from "./topic";
 
 export { resolveTopic, type TopicInfo } from "./topic";
 
-export type Provider = "YouTube" | "Reddit" | "Wikimedia Commons" | "Internet Archive" | "Pexels" | "Pixabay" | "Mixkit" | "내 영상";
+export type Provider = "YouTube" | "Reddit" | "TikTok" | "X" | "Vimeo" | "Facebook" | "Wikimedia Commons" | "Internet Archive" | "Pexels" | "Pixabay" | "Mixkit" | "내 영상";
+
+export const MAX_PUBLIC_VIDEO_URLS = 8;
+
+/** 새 사이트의 공개 영상 페이지 주소만 고릅니다. 짧은 추적 쿼리는 제거합니다. */
+export function normalizePublicVideoUrl(value: string): { provider: "TikTok" | "X" | "Vimeo" | "Facebook"; url: string } | null {
+  try {
+    const raw = value.trim();
+    const url = new URL(raw);
+    const authority = /^https:\/\/([^/?#]+)/i.exec(raw)?.[1] ?? "";
+    if (url.protocol !== "https:" || url.username || url.password || url.port || authority.includes(":")) return null;
+    const host = url.hostname.toLowerCase();
+    let provider: "TikTok" | "X" | "Vimeo" | "Facebook" | null = null;
+    let validPath = false;
+
+    if (["tiktok.com", "www.tiktok.com", "m.tiktok.com"].includes(host)) {
+      provider = "TikTok";
+      validPath = /^\/@[^/]+\/video\/\d+\/?$/.test(url.pathname);
+    } else if (["vm.tiktok.com", "vt.tiktok.com"].includes(host)) {
+      provider = "TikTok";
+      validPath = /^\/[A-Za-z0-9_-]+\/?$/.test(url.pathname);
+    } else if (["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"].includes(host)) {
+      provider = "X";
+      validPath = /^\/(?:[^/]+\/status\/\d+|i\/(?:web\/)?status\/\d+)\/?$/i.test(url.pathname);
+    } else if (["vimeo.com", "www.vimeo.com"].includes(host)) {
+      provider = "Vimeo";
+      validPath = /^\/(?:\d+|groups\/[^/]+\/videos\/\d+|channels\/[^/]+\/\d+|showcase\/\d+\/video\/\d+|album\/\d+\/video\/\d+)\/?$/i.test(url.pathname);
+    } else if (host === "fb.watch") {
+      provider = "Facebook";
+      validPath = /^\/[A-Za-z0-9_-]+\/?$/.test(url.pathname);
+    } else if (["facebook.com", "www.facebook.com", "m.facebook.com"].includes(host)) {
+      provider = "Facebook";
+      const watch = /^\/(?:watch|video\.php)\/?$/i.test(url.pathname);
+      const videoPath = /^\/(?:reel\/\d+|share\/[vr]\/[A-Za-z0-9_-]+|videos\/(?:[^/]+\/)?\d+|[^/]+\/videos\/\d+)\/?$/i.test(url.pathname);
+      if (watch) {
+        const ids = url.searchParams.getAll("v");
+        validPath = ids.length === 1 && /^\d+$/.test(ids[0]);
+        if (validPath) url.search = new URLSearchParams({ v: ids[0] }).toString();
+      } else validPath = videoPath;
+    }
+
+    if (!provider || !validPath) return null;
+    if (!(provider === "Facebook" && url.search)) url.search = "";
+    url.hash = "";
+    return { provider, url: url.toString() };
+  } catch {
+    return null;
+  }
+}
+
+/** 사용자가 직접 붙여 넣은 공개 영상 링크를 검증된 다운로드 후보로 만듭니다. */
+export function publicVideoSource(value: string, helper = PUBLIC_MEDIA_HELPER): SourceVideo | null {
+  const normalized = normalizePublicVideoUrl(value);
+  if (!normalized) return null;
+  const pageUrl = normalized.url;
+  return {
+    id: `public:${pageUrl}`,
+    provider: normalized.provider,
+    title: `${normalized.provider} 공개 영상`,
+    author: "링크 제공자",
+    license: "플랫폼 이용약관",
+    licenseUrl: null,
+    reusable: false,
+    trusted: true,
+    pageUrl,
+    mediaUrl: helperMediaUrl(helper, pageUrl),
+    poster: null,
+    duration: null,
+    bytes: null,
+    relevance: 100,
+    uploadWeight: 1,
+  };
+}
 
 /** reusable: 재사용 가능한 라이선스만, any: 라이선스와 관계없이 공개된 영상 전체 */
 export type LicenseMode = "reusable" | "any";

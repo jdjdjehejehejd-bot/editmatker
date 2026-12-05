@@ -1,7 +1,46 @@
 import { describe, expect, it } from "vitest";
-import { buildArchiveQuery, downloadSource, uploadedSource, buildCommonsQueries, inspectArchiveFiles, REASON, type SourceVideo, normalizeLicense, parseCommonsPage, pickArchiveFile, rankSources, resolveLicense, type TopicInfo } from "./sources";
+import { buildArchiveQuery, downloadSource, uploadedSource, buildCommonsQueries, inspectArchiveFiles, MAX_PUBLIC_VIDEO_URLS, normalizeLicense, normalizePublicVideoUrl, parseCommonsPage, pickArchiveFile, publicVideoSource, rankSources, REASON, resolveLicense, type SourceVideo, type TopicInfo } from "./sources";
 
 const canPlayWebm = (mime: string) => mime.includes("webm");
+
+describe("공개 영상 URL", () => {
+  it("TikTok, X, Vimeo, Facebook 링크를 영상 페이지로 정규화한다", () => {
+    expect(normalizePublicVideoUrl("https://www.tiktok.com/@maker/video/123456789?_t=share#clip"))
+      .toEqual({ provider: "TikTok", url: "https://www.tiktok.com/@maker/video/123456789" });
+    expect(normalizePublicVideoUrl("https://x.com/maker/status/123456789?s=20"))
+      .toEqual({ provider: "X", url: "https://x.com/maker/status/123456789" });
+    expect(normalizePublicVideoUrl("https://vimeo.com/123456789?share=copy"))
+      .toEqual({ provider: "Vimeo", url: "https://vimeo.com/123456789" });
+    expect(normalizePublicVideoUrl("https://www.facebook.com/watch/?v=123456789&ref=share"))
+      .toEqual({ provider: "Facebook", url: "https://www.facebook.com/watch/?v=123456789" });
+    expect(normalizePublicVideoUrl("https://fb.watch/abc_def/"))
+      .toEqual({ provider: "Facebook", url: "https://fb.watch/abc_def/" });
+  });
+
+  it("로그인·임의 호스트·비디오가 아닌 페이지·지원 밖 사이트를 거부한다", () => {
+    for (const value of [
+      "http://www.tiktok.com/@maker/video/123",
+      "https://user:pass@vimeo.com/123",
+      "https://x.com:443/maker/status/123",
+      "https://www.tiktok.com.evil.example/@maker/video/123",
+      "https://facebook.com.evil.example/watch/?v=123",
+      "https://www.tiktok.com/@maker",
+      "https://vimeo.com/",
+      "https://www.instagram.com/reel/123/",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+    ]) expect(normalizePublicVideoUrl(value)).toBeNull();
+  });
+
+  it("검증된 공개 링크를 도우미 다운로드 후보로 만든다", () => {
+    const source = publicVideoSource("https://twitter.com/maker/status/123?s=20", "https://helper.example");
+    expect(source).toMatchObject({ provider: "X", trusted: true, reusable: false, uploadWeight: 1 });
+    expect(source?.pageUrl).toBe("https://twitter.com/maker/status/123");
+    expect(source?.mediaUrl).toBe("https://helper.example/api/media?url=https%3A%2F%2Ftwitter.com%2Fmaker%2Fstatus%2F123");
+    expect(publicVideoSource("https://example.com/video/123")).toBeNull();
+    expect(MAX_PUBLIC_VIDEO_URLS).toBe(8);
+  });
+});
 
 describe("normalizeLicense", () => {
   it("허용 라이선스를 정규화한다", () => {
