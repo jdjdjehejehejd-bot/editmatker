@@ -1,4 +1,4 @@
-// YouTube·Reddit·성인 사이트 검색. YouTube·성인 사이트 영상은 도우미(helper/server.mjs)를 거쳐야 받을 수 있고,
+// YouTube·Reddit 검색. YouTube 영상은 도우미(helper/server.mjs)를 거쳐야 받을 수 있고,
 // Reddit은 도우미가 없으면 브라우저에서 직접 검색해 소리 없는 영상 파일을 씁니다.
 
 import { fetchWithTimeout } from "./net";
