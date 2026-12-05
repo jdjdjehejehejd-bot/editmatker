@@ -11,9 +11,9 @@ COPY package.json pnpm-lock.yaml ./
 # Render가 빌드 환경에 NODE_ENV=production을 넣어도 tsc·vite가 설치되도록 개발 의존성을 명시합니다.
 RUN pnpm install --frozen-lockfile --prod=false
 COPY . .
-# 빌드 단계를 나눠 실행합니다. 한 번에 돌리면 실패해도 어느 단계인지 로그에 안 남아서,
-# 타입 검사(tsc)와 번들(vite) 중 어디서 막혔는지 바로 보이게 합니다.
-RUN pnpm exec tsc --noEmit
+# 실패 원인을 로그 마지막에 그대로 찍기: 버전·파일 목록을 남기고, tsc 출력을 모아서 보여줍니다.
+RUN node -v && pnpm -v && ls src && ls api
+RUN pnpm exec tsc --noEmit --pretty false > /tmp/tsc.log 2>&1 || (echo "=== tsc 출력 시작 ==="; cat /tmp/tsc.log; echo "=== tsc 출력 끝 ==="; exit 1)
 RUN pnpm exec vite build
 RUN pnpm exec vite build --config vite.server.config.ts
 
