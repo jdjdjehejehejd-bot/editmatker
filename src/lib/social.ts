@@ -21,6 +21,13 @@ export function servedLocally() {
   return typeof location !== "undefined" && /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 }
 
+/** 웹앱이 서버에서 열렸는지(file://로 연 경우가 아님). Render처럼 앱과 도우미가 같은 서버면 이 주소를 먼저 씁니다. */
+export function servedFromServer() {
+  if (typeof location === "undefined") return false;
+  if (location.protocol === "file:") return false;
+  return Boolean(location.origin || location.host || location.hostname);
+}
+
 /** https 주소이거나 내 컴퓨터(localhost)의 http 주소만 도우미로 인정합니다. */
 function helperBase(value: string | null | undefined): string | null {
   const raw = (value ?? "").trim().replace(/\/+$/, "");
@@ -70,9 +77,12 @@ export function rememberedHelper(): boolean {
   }
 }
 
+/** 내 컴퓨터이거나, 웹앱을 띄운 바로 그 서버인지 (같은 서버는 페이지를 열 때 이미 깨어 있어 짧게 확인) */
 function isLocalBase(base: string) {
   try {
-    return /^(localhost|127\.0\.0\.1)$/.test(new URL(base).hostname);
+    const url = new URL(base);
+    if (/^(localhost|127\.0\.0\.1)$/.test(url.hostname)) return true;
+    return servedFromServer() && url.origin === location.origin;
   } catch {
     return false;
   }
@@ -81,7 +91,7 @@ function isLocalBase(base: string) {
 /** 도우미 주소 후보: 이 페이지를 띄운 서버 → 기억해 둔 주소 → 빌드에 넣은 주소(VITE_HELPER_URL) → 내 컴퓨터 */
 export function helperCandidates(): string[] {
   const list: string[] = [];
-  if (servedLocally()) list.push(location.origin);
+  if (servedFromServer()) list.push(location.origin);
   const stored = storedHelper();
   if (stored) list.push(stored);
   const env = envHelper();
@@ -301,7 +311,8 @@ export async function searchYouTube(topic: TopicInfo, hints: string[], helper: s
 
 /** 배포된 웹앱의 /api 함수 주소. 로컬 개발(vite)에는 함수가 없으므로 배포 주소를 씁니다. */
 export function proxyBase() {
-  if (typeof location === "undefined" || /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return "https://editmatker.vercel.app";
+  // 개발 서버(pnpm dev)에는 API가 없어서, 빌드에 넣은 도우미 주소가 있으면 그리로 보냅니다.
+  if (typeof location === "undefined" || /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return envHelper() ?? "https://editmatker.onrender.com";
   return location.origin;
 }
 
@@ -313,7 +324,7 @@ async function fetchJson(url: string, signal?: AbortSignal) {
 
 /**
  * 도우미가 있으면 도우미로, 없으면 휴대폰 브라우저에서 Reddit을 직접 부르고(사용자 IP라 잘 막히지 않음),
- * 그것도 막히면 Vercel 함수 프록시를 거칩니다.
+ * 그것도 막히면 같은 서버의 프록시(api/reddit.ts)를 거칩니다.
  */
 export async function searchReddit(topic: TopicInfo, hints: string[], helper: string | null, signal?: AbortSignal, stats?: SearchStats): Promise<SourceVideo[]> {
   return searchAll(expandQueries(topic, hints), query => searchRedditOnce(query, helper, signal, stats), signal);
