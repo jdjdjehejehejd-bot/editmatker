@@ -8,9 +8,14 @@ FROM node:22-slim AS build
 RUN npm install -g pnpm@10.18.0
 WORKDIR /app
 COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
+# Render가 빌드 환경에 NODE_ENV=production을 넣어도 tsc·vite가 설치되도록 개발 의존성을 명시합니다.
+RUN pnpm install --frozen-lockfile --prod=false
 COPY . .
-RUN pnpm build
+# 빌드 단계를 나눠 실행합니다. 한 번에 돌리면 실패해도 어느 단계인지 로그에 안 남아서,
+# 타입 검사(tsc)와 번들(vite) 중 어디서 막혔는지 바로 보이게 합니다.
+RUN pnpm exec tsc --noEmit
+RUN pnpm exec vite build
+RUN pnpm exec vite build --config vite.server.config.ts
 
 # 2단계 — 실행에 필요한 것만 담습니다.
 FROM node:22-slim
