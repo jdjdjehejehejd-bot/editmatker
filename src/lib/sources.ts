@@ -18,14 +18,14 @@ export type SearchSite = (typeof SEARCH_SITES)[number];
 export const MAX_PUBLIC_VIDEO_URLS = 8;
 
 /** 새 사이트의 공개 영상 페이지 주소만 고릅니다. 짧은 추적 쿼리는 제거합니다. */
-export function normalizePublicVideoUrl(value: string): { provider: "TikTok" | "X" | "Vimeo" | "Facebook"; url: string } | null {
+export function normalizePublicVideoUrl(value: string): { provider: "TikTok" | "X" | "Vimeo" | "Facebook" | "웹사이트"; url: string } | null {
   try {
     const raw = value.trim();
     const url = new URL(raw);
     const authority = /^https:\/\/([^/?#]+)/i.exec(raw)?.[1] ?? "";
     if (url.protocol !== "https:" || url.username || url.password || url.port || authority.includes(":")) return null;
     const host = url.hostname.toLowerCase();
-    let provider: "TikTok" | "X" | "Vimeo" | "Facebook" | null = null;
+    let provider: "TikTok" | "X" | "Vimeo" | "Facebook" | "웹사이트" | null = null;
     let validPath = false;
 
     if (["tiktok.com", "www.tiktok.com", "m.tiktok.com"].includes(host)) {
@@ -52,10 +52,16 @@ export function normalizePublicVideoUrl(value: string): { provider: "TikTok" | "
         validPath = ids.length === 1 && /^\d+$/.test(ids[0]);
         if (validPath) url.search = new URLSearchParams({ v: ids[0] }).toString();
       } else validPath = videoPath;
+    } else if (["pornhub.com", "www.pornhub.com", "pornhub.net", "www.pornhub.net"].includes(host)) {
+      // 성인 사이트도 붙여 넣은 영상 링크를 그대로 후보로 씁니다(개별 영상 페이지 주소만).
+      provider = "웹사이트";
+      const keys = url.searchParams.getAll("viewkey");
+      validPath = /^\/view_video\.php$/.test(url.pathname) && keys.length === 1 && /^[A-Za-z0-9_-]{6,24}$/.test(keys[0]);
+      if (validPath) url.search = new URLSearchParams({ viewkey: keys[0] }).toString();
     }
 
     if (!provider || !validPath) return null;
-    if (!(provider === "Facebook" && url.search)) url.search = "";
+    if (provider !== "Facebook" && provider !== "웹사이트") url.search = "";
     url.hash = "";
     return { provider, url: url.toString() };
   } catch {
@@ -615,19 +621,29 @@ export function summarizeReports(reports: SearchReport[]): string {
     .join("\n");
 }
 
+/** 성별·지향을 특정하는 말. 검색어에 없는데 제목에 있으면 원한 주제가 아닐 가능성이 큽니다. */
+const ORIENTATION_WORDS = ["gay", "lesbian", "transgender", "shemale", "bisexual", "sissy"];
+
 export function rankSources(sources: SourceVideo[], topic: TopicInfo): SourceVideo[] {
   const names = topicNames(topic).map(n => n.toLowerCase());
-  return [...sources]
-    .map(source => {
-      const titleHit = names.some(name => source.title.toLowerCase().includes(name)) ? 0.5 : 0;
-      // 너무 짧거나 너무 긴 영상은 하이라이트를 뽑기 어렵습니다.
-      const lengthFit = source.duration === null ? 0 : source.duration >= 15 && source.duration <= 600 ? 0.25 : 0;
-      // 주제의 Commons 분류·대표 영상은 이름이 없어도 확실히 관련 있으므로 앞에 둡니다.
-      const trusted = source.trusted ? 0.4 : 0;
-      return { source, score: source.relevance + titleHit + lengthFit + trusted };
-    })
-    .sort((a, b) => b.score - a.score)
-    .map(entry => entry.source);
+  const asked = names.join(" ");
+  const askedWords = new Set(asked.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  const scored = [...sources].map(source => {
+    const title = source.title.toLowerCase();
+    const titleHit = names.some(name => title.includes(name)) ? 0.5 : 0;
+    // 너무 짧거나 너무 긴 영상은 하이라이트를 뽑기 어렵습니다.
+    const lengthFit = source.duration === null ? 0 : source.duration >= 15 && source.duration <= 600 ? 0.25 : 0;
+    // 주제의 Commons 분류·대표 영상은 이름이 없어도 확실히 관련 있으므로 앞에 둡니다.
+    const trusted = source.trusted ? 0.4 : 0;
+    // 사용자가 직접 넣은 링크는 어떤 검색 결과보다도 먼저 씁니다.
+    const pasted = source.id.startsWith("public:") ? 1000 : 0;
+    // 검색어에 없는 성별·지향 단어가 제목에 있으면( Gay Sex 같은 결과) 걸러냅니다.
+    const mismatched = ORIENTATION_WORDS.some(word => title.includes(word) && !askedWords.has(word));
+    return { source, score: source.relevance + titleHit + lengthFit + trusted + pasted, mismatched };
+  });
+  const clean = scored.filter(item => !item.mismatched);
+  // 맞는 결과가 하나도 없을 때만 걸러내지 않고 원래대로 돌려줍니다.
+  return (clean.length ? clean : scored).sort((a, b) => b.score - a.score).map(entry => entry.source);
 }
 
 /** 크기 제한을 지키면서 영상을 내려받습니다. */
