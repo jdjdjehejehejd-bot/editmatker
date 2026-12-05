@@ -70,22 +70,52 @@ const FORMAT = hasFfmpeg
   ? "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/bv*[height<=480]+ba/b[height<=480]/b"
   : "b[height<=480][ext=mp4]/b[ext=mp4]/b";
 
+// 외부 프로세스의 원문에는 쿠키·URL·검색어가 들어갈 수 있으므로 원문을 기록하지 않는다.
+// 원인을 좁히는 고정된 예외 종류와 라이브러리 프레임만 허용 목록으로 남긴다.
+export function safeYtdlpDiagnostic(stderr) {
+  const types = ["PermissionError", "FileNotFoundError", "IsADirectoryError", "NotADirectoryError", "OSError", "LoadError", "CookieLoadError", "ValueError", "TypeError", "RuntimeError", "ImportError", "ModuleNotFoundError", "JSONDecodeError", "HTTPError", "URLError", "SSLError", "TimeoutError", "ExtractorError", "DownloadError"];
+  const lines = stderr.split(/\r?\n/);
+  const exceptions = [];
+  const frames = [];
+  for (const line of lines) {
+    const type = types.find(t => new RegExp(`^(?:[\\w.]+\\.)?${t}(?::|$)`).test(line.trim()));
+    if (type && !exceptions.includes(type)) exceptions.push(type);
+    const frame = line.match(/^\s*File "[^"]*(yt_dlp[\\/](?:YoutubeDL|cookies|__main__|utils|networking|extractor)[^"\\/]*)\.py", line (\d+)/);
+    if (frame) {
+      const component = frame[1].includes("cookies") ? "cookies" : frame[1].includes("YoutubeDL") ? "YoutubeDL" : frame[1].includes("__main__") ? "main" : frame[1].includes("networking") ? "networking" : frame[1].includes("extractor") ? "extractor" : "utils";
+      frames.push(`${component}:${frame[2]}`);
+    }
+  }
+  const flags = [];
+  if (/\[Errno 13\]|permission denied/i.test(stderr)) flags.push("permission_denied");
+  if (/\[Errno 30\]|read-only file system/i.test(stderr)) flags.push("read_only_filesystem");
+  if (/cookies?/i.test(stderr)) flags.push("cookies_related");
+  if (/not a valid Netscape format cookies file/i.test(stderr)) flags.push("invalid_cookie_format");
+  if (/sign in to confirm you.re not a bot/i.test(stderr)) flags.push("bot_verification");
+  return { exceptions: exceptions.slice(-8), frames: frames.slice(-12), flags };
+}
+
 function run(args, timeoutMs) {
   return new Promise((resolve, reject) => {
     const child = spawn(YTDLP, [...EXTRA_ARGS, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
     child.stdout.on("data", chunk => (stdout += chunk));
-    child.stderr.on("data", chunk => (stderr += chunk));
+    child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-65536); });
     child.on("error", error => {
       clearTimeout(timer);
-      reject(error.code === "ENOENT" ? new Error("yt-dlp가 설치되어 있지 않아요.") : error);
+      console.error("[ytdlp]", JSON.stringify({ stage: "spawn", code: error.code === "ENOENT" ? "ENOENT" : "other" }));
+      reject(new Error("영상 처리에 실패했어요. 잠시 후 다시 시도해 주세요."));
     });
-    child.on("close", code => {
+    child.on("close", (code, signal) => {
       clearTimeout(timer);
       if (code === 0) resolve(stdout);
-      else reject(new Error(stderr.trim().split("\n").pop() || `yt-dlp 종료 코드 ${code}`));
+      else {
+        console.error("[ytdlp]", JSON.stringify({ stage: args.includes("--version") ? "version" : args.includes("--dump-single-json") ? "search" : "media", code, signal, timedOut, ...safeYtdlpDiagnostic(stderr) }));
+        reject(new Error("영상 처리에 실패했어요. 잠시 후 다시 시도해 주세요."));
+      }
     });
   });
 }
@@ -349,8 +379,8 @@ export function createHelperServer() {
       }
       if (url.pathname.startsWith("/api/")) return sendJson(res, 404, { error: "없는 경로예요." });
       return serveStatic(req, res, url.pathname);
-    } catch (error) {
-      return sendJson(res, 502, { error: error instanceof Error ? error.message : String(error) });
+    } catch {
+      return sendJson(res, 502, { error: "요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요." });
     }
   });
 }
@@ -365,6 +395,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`editmatker 도우미: ${where}`);
     console.log(version ? `  yt-dlp ${version} · ffmpeg ${hasFfmpeg ? "있음" : "없음 (단일 파일 형식으로 받음)"}` : "  ⚠ yt-dlp를 찾지 못했어요. https://github.com/yt-dlp/yt-dlp#installation 을 참고해 설치하세요.");
     console.log(existsSync(DIST_DIR) ? "  웹앱과 검색·영상 API도 이 서버가 함께 제공해요." : "  웹앱이 아직 빌드되지 않아 API·도우미만 제공해요(`pnpm build`).");
-    if (USE_COOKIES) console.log(`  쿠키 사용: ${COOKIE_FILE}`);
+    if (USE_COOKIES) console.log("  쿠키 사용 중");
   });
 }

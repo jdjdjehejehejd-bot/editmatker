@@ -14,6 +14,10 @@ writeFileSync(
 const args = process.argv.slice(2);
 if (args.includes("--version")) { require("fs").appendFileSync(${JSON.stringify(versionCalls)}, "x"); console.log("2099.01.01"); process.exit(0); }
 if (args.includes("--dump-single-json")) {
+  if (args.some(arg => arg.includes("private-search-sentinel"))) {
+    console.error('Traceback (most recent call last):\\n  File "yt_dlp/YoutubeDL.py", line 123, in download\\n  File "yt_dlp/cookies.py", line 456, in save\\nPermissionError: [Errno 13] Permission denied: /etc/secrets/private-cookie-sentinel https://example.com/?token=private-token-sentinel private-search-sentinel\\n[PYI-88:ERROR] Failed to execute script');
+    process.exit(1);
+  }
   console.log(JSON.stringify({ entries: [{ id: "abc", title: "Clip", channel: "Ch", duration: 42, thumbnails: [{ url: "t.jpg", width: 10 }] }] }));
   process.exit(0);
 }
@@ -95,6 +99,26 @@ describe("로컬 도우미", () => {
   it("YouTube 검색 결과를 정리해 돌려준다", async () => {
     const data = await (await fetch(`${base}/api/youtube/search?q=test`, vercel)).json();
     expect(data.entries[0]).toMatchObject({ id: "abc", title: "Clip", channel: "Ch", duration: 42, url: "https://www.youtube.com/watch?v=abc", thumbnail: "t.jpg" });
+  });
+
+  it("검색 실패의 안전한 예외·스택 정보만 기록하고 사용자 입력과 비밀을 숨긴다", async () => {
+    const logs = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await fetch(`${base}/api/youtube/search?q=private-search-sentinel`, vercel);
+      const body = await response.text();
+      expect(response.status).toBe(502);
+      expect(JSON.parse(body)).toEqual({ error: "요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요." });
+      const recorded = JSON.stringify(logs.mock.calls);
+      expect(recorded).toContain("PermissionError");
+      expect(recorded).toContain("cookies:456");
+      expect(recorded).toContain("permission_denied");
+      for (const secret of ["private-search-sentinel", "private-cookie-sentinel", "private-token-sentinel", "/etc/secrets", "https://example.com"]) {
+        expect(recorded).not.toContain(secret);
+        expect(body).not.toContain(secret);
+      }
+    } finally {
+      logs.mockRestore();
+    }
   });
 
   it.skipIf(bundled)("빌드 전에는 검색 프록시가 아직 없다고 알려 준다", async () => {
