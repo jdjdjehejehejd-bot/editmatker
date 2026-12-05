@@ -176,6 +176,7 @@ function attributes(tag) {
 
 function safeLink(value, baseUrl) {
   try {
+    if (typeof value !== "string" || !value.trim()) return null;
     const url = new URL(value, baseUrl);
     if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash) return null;
     return url;

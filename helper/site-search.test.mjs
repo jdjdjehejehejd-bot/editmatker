@@ -88,6 +88,13 @@ describe("공개 웹사이트 소스 검색", () => {
     expect(result.entries[0].url).toBe("https://media.example.test/media/weather.mp4");
   });
 
+  it("주소 없는 영상 태그를 잘못된 영상 후보로 만들지 않는다", async () => {
+    const result = await searchSite("https://media.example.test/", "video", {
+      fetchPage: async url => ({ ...htmlResponse(`<title>Video</title><video controls><source type="video/mp4" src="/clip.mp4"></video><video></video><iframe></iframe><a>empty</a>`), url }),
+    });
+    expect(result.entries.map(entry => entry.url)).toEqual(["https://media.example.test/clip.mp4"]);
+  });
+
   it("실패 페이지도 포함해 총 시도 횟수를 12개로 제한한다", async () => {
     const calls = [];
     const links = Array.from({ length: 30 }, (_, i) => `<a href="/page-${i}">item ${i}</a>`).join("");
