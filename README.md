@@ -2,7 +2,7 @@
 
 **[▶ 앱 실행하기](https://editmatker.vercel.app)**
 
-주제와 특징만 적으면 YouTube·Reddit에서 관련 영상을 알아서 찾고, 하이라이트 장면만 뽑아 비트에 맞춰 편집한 에딧 영상을 만들어 줍니다. 편집과 렌더링은 모두 브라우저 안에서 이루어지고 API 키가 필요 없습니다. YouTube 영상을 쓰려면 내 컴퓨터에서 [로컬 도우미](#youtube-로컬-도우미-pc-전용)를 켜 두면 됩니다.
+주제와 특징만 적으면 YouTube·Reddit에서 관련 영상을 알아서 찾고, 하이라이트 장면만 뽑아 비트에 맞춰 편집한 에딧 영상을 만들어 줍니다. 편집과 렌더링은 모두 브라우저 안에서 이루어지고 API 키가 필요 없습니다. YouTube 영상을 쓰려면 내 PC에서 [로컬 도우미](#youtube-로컬-도우미-pc-전용)를 켜거나 [원격 도우미](#원격-도우미-oracle-cloud)를 설정하면 됩니다.
 
 ```
 주제: 아폴로 11호
@@ -181,7 +181,7 @@ Node.js 22+, pnpm 10+. 최신 Chrome · Edge · Firefox 데스크톱을 권장�
 
 ### 휴대폰에서 쓰기
 
-https://editmatker.vercel.app 을 휴대폰 브라우저로 열면 바로 됩니다. 휴대폰에서는 로컬 도우미를 실행할 수 없으므로 **YouTube 없이** Reddit · Wikimedia Commons · Internet Archive · 스톡 영상(Pexels·Pixabay·Mixkit)에서 영상을 찾습니다.
+https://editmatker.vercel.app 을 휴대폰 브라우저로 열면 바로 됩니다. 원격 도우미를 앱에 설정하지 않았다면 휴대폰에서는 **YouTube 없이** Reddit · Wikimedia Commons · Internet Archive · 스톡 영상(Pexels·Pixabay·Mixkit)에서 영상을 찾습니다. 원격 도우미를 설정하면 휴대폰에서도 YouTube를 쓸 수 있습니다.
 
 - Reddit은 휴대폰 브라우저에서 직접 검색하고, 막히면 Vercel 함수(`api/reddit.ts`, `api/media.ts`)를 거쳐 다시 시도합니다.
 - 작업하는 동안 화면이 꺼지지 않게 하고, 끝나면 **공유 · 사진에 저장** 버튼으로 사진 앱이나 SNS로 바로 보낼 수 있습니다.
@@ -207,6 +207,49 @@ https://editmatker.vercel.app 을 휴대폰 브라우저로 열면 바로 됩니
 
 도우미는 내 컴퓨터(127.0.0.1)에서만 열리고, editmatker 웹앱 주소에서 온 요청만 받으며, YouTube·Reddit 주소만 내려받습니다. 받은 영상은 임시 폴더에 2시간 동안 캐시됩니다. YouTube가 "로봇이 아닌지 확인"을 요구하면 `EDITMATKER_YTDLP_ARGS="--cookies-from-browser chrome" pnpm helper`처럼 브라우저 쿠키를 쓰게 할 수 있습니다.
 
+### 원격 도우미 (Oracle Cloud)
+
+내 PC를 켜 두지 않아도 YouTube 기능을 계속 쓰고 싶다면 Oracle Cloud Always Free의 Ubuntu 24.04 ARM 서버에서 도우미를 실행할 수 있습니다. 로컬 도우미와 같은 `helper/server.mjs`를 쓰며, Node.js가 `127.0.0.1:8787`에서만 받고 Caddy가 HTTPS 요청을 도우미로 전달합니다. 공개망에 8787 포트를 직접 열 필요가 없습니다.
+
+#### 서버 배포
+
+Oracle 서버에 Node.js 22+, Git, yt-dlp, ffmpeg, Caddy가 준비되어 있다고 가정합니다. 서버의 `ubuntu` 계정으로 저장소를 `/opt/editmatker`에 받고, 배포 파일을 설치합니다.
+
+systemd 유닛은 `/usr/bin/node`를 실행합니다. Node.js가 이 경로에 설치되어 있는지 `test -x /usr/bin/node`로 확인하세요. NVM처럼 `ubuntu` 계정 전용 경로에만 설치하면 systemd 서비스가 Node를 찾지 못할 수 있습니다.
+
+```bash
+sudo git clone https://github.com/jdjdjehejehejd-bot/editmatker.git /opt/editmatker
+sudo chown -R ubuntu:ubuntu /opt/editmatker
+sudo cp /opt/editmatker/deploy/editmatker-helper.service /etc/systemd/system/
+sudo mkdir -p /etc/caddy
+sudo cp /opt/editmatker/deploy/Caddyfile.example /etc/caddy/Caddyfile
+```
+
+`/etc/caddy/Caddyfile`의 예시 IP를 서버의 실제 공인 IPv4 주소로 바꾸고, 주소를 `<공인 IPv4>.nip.io` 형식으로 씁니다(예: `203.0.113.10.nip.io`). nip.io가 해당 IP로 연결되고 Caddy가 HTTPS 인증서를 자동으로 받습니다. Oracle 네트워크 방화벽에서 TCP 80·443을 허용하고, 8787은 외부에 열지 마세요.
+
+필요하면 `sudo nano /etc/editmatker-helper.env`를 만들어 다음 값을 설정합니다. 이 파일은 systemd 유닛에서 선택적으로 읽습니다.
+
+```ini
+EDITMATKER_PORT=8787
+# Vercel 기본 주소는 이미 허용됩니다. 별도 도메인을 쓸 때만 정확한 origin을 쉼표로 나열하세요.
+EDITMATKER_ORIGINS=https://app.example.com
+# 선택 사항: yt-dlp에 추가할 인자를 공백으로 구분합니다.
+EDITMATKER_YTDLP_ARGS=--force-ipv4
+```
+
+`EDITMATKER_HOST`는 systemd 유닛에서 `127.0.0.1`로 고정해 Caddy만 내부에서 연결하도록 합니다. 직접 실행할 때는 `EDITMATKER_HOST` 기본값도 `127.0.0.1`입니다. 외부에서 8787에 직접 접근시키려는 경우가 아니라면 `0.0.0.0`으로 바꾸지 마세요. `EDITMATKER_PORT`의 기본값은 8787이며, 변경한다면 Caddyfile의 `reverse_proxy` 포트도 같은 값으로 맞춰야 합니다. `EDITMATKER_ORIGINS`는 웹앱의 origin(스킴·호스트·포트, 끝의 `/` 없이) 목록이며 쉼표로 구분합니다. 기본 `https://editmatker.vercel.app` 및 정식 Vercel 미리보기 주소는 이미 허용됩니다. `EDITMATKER_YTDLP_ARGS`는 선택 사항이고, 기존 PC 도우미와 마찬가지로 공백으로 나눈 인자를 추가합니다.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now editmatker-helper
+sudo systemctl reload caddy
+curl https://<공인 IPv4>.nip.io/api/health
+```
+
+#### 웹앱 연결
+
+Vercel 프로젝트의 환경 변수에 `VITE_HELPER_URL=https://<공인 IPv4>.nip.io`를 설정한 뒤 **다시 배포**하세요. `VITE_` 변수는 Vite가 빌드할 때 웹앱에 넣으므로, 서버 환경변수만 바꾸거나 브라우저를 새로 고치는 것으로는 기존 빌드에 반영되지 않습니다. 도우미는 HTTPS여야 합니다. HTTPS 웹앱에서 HTTP 도우미를 부르면 브라우저가 혼합 콘텐츠로 차단합니다. 원격 도우미는 주소 확인에 최대 5초를 기다리며, 응답이 없으면 다음 후보를 확인합니다.
+
 ### 배포
 
 Vercel에 연결되어 있어 `main` 브랜치에 푸시하면 자동으로 배포됩니다(다른 브랜치·PR은 미리보기 배포). Vercel이 Vite 프로젝트를 자동 인식하므로 별도 설정 없이 `pnpm build` 결과물인 `dist/`를 그대로 올립니다.
@@ -217,14 +260,14 @@ Vercel에 연결되어 있어 `main` 브랜치에 푸시하면 자동으로 배�
 - `src/lib/topic.ts` — Wikidata·Wikipedia 주제 해석, 별칭·관련 주제로 검색어 확장
 - `src/lib/sources.ts` — Commons · Internet Archive 검색, 라이선스 판정, 출처 통합·정렬, 다운로드
 - `src/lib/stock.ts`, `api/stock.ts` — Pexels · Pixabay · Mixkit 검색(키가 없거나 CORS가 막히면 서버 프록시)
-- `src/lib/social.ts` — YouTube · Reddit 검색과 로컬 도우미 연결
+- `src/lib/social.ts` — YouTube · Reddit 검색과 로컬·원격 도우미 연결
 - `src/lib/framing.ts` — 관심 지점 찾기와 자동 리프레이밍
 - `src/lib/learn.ts`, `src/lib/reference.ts` — 참고 에딧 분석과 스타일 학습
 - `src/lib/presets.ts` — 프리셋 저장
 - `src/lib/moderation.ts` — 금지어 검사와 NSFW.js 장면 검열
 - `src/lib/device.ts` — 휴대폰 한도, iOS 오디오 잠금 해제, 화면 켜짐 유지, 공유
 - `api/reddit.ts`, `api/stock.ts`, `api/media.ts` — Reddit·스톡 검색과 영상 프록시 (Vercel 함수)
-- `helper/server.mjs` — yt-dlp로 YouTube · Reddit 영상을 받아 주는 로컬 도우미
+- `helper/server.mjs` — yt-dlp로 YouTube · Reddit 영상을 받아 주는 도우미
 - `src/lib/analyze.ts` — 브라우저에서 프레임·오디오 측정
 - `src/lib/highlights.ts` — 점수 계산과 하이라이트 구간 선택
 - `src/lib/plan.ts` — 박자 기반 타임라인 구성
@@ -237,4 +280,4 @@ Vercel에 연결되어 있어 `main` 브랜치에 푸시하면 자동으로 배�
 - **모든 공개 영상** 모드로 만든 결과물에는 YouTube·Reddit 영상처럼 재사용 허가가 없는 영상이 들어갑니다. 개인 감상은 괜찮지만, 공개적으로 올리거나 상업적으로 쓰려면 원작자 허락이 필요할 수 있습니다. YouTube 약관은 영상 내려받기를 제한하므로 도우미 사용은 본인 책임입니다. 자유롭게 공유하려면 **재사용 가능만**을 고르세요.
 - 라이선스·작성자 정보는 업로더가 입력한 메타데이터이며 앱이 법적 정확성이나 인물의 초상권 등을 검증하지 않습니다. 공유 전에 크레딧의 원본 페이지를 확인하세요.
 - 어떤 모드든 CC BY / CC BY-SA 영상은 저작자 표시가 필요합니다(크레딧 카드와 편집 계획 JSON에 자동 포함). CC BY-SA 자료가 들어간 결과물은 같은 조건으로 공유해야 합니다.
-- 영상은 브라우저 메모리(도우미를 쓰면 내 컴퓨터의 임시 폴더)에서만 처리되며 어디에도 업로드되지 않습니다.
+- 영상은 브라우저 메모리(도우미를 쓰면 도우미 서버의 임시 폴더)에서만 처리되며 어디에도 업로드되지 않습니다.
