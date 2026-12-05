@@ -15,6 +15,7 @@ import { BUILTIN_PRESETS, loadPresets, matchesPreset, savePresets, upsertPreset,
 import { parseTopicInput, type TopicSpec } from "./lib/topic";
 import { describeProfile } from "./lib/learn";
 import { MAX_PUBLIC_VIDEO_URLS, normalizePublicVideoUrl, SEARCH_SITES, type LicenseMode, type SearchSite, type SourceVideo } from "./lib/sources";
+import { MAX_SITE_URLS, normalizeWebsiteUrl } from "./lib/websites";
 import {
   applyOverrides,
   EFFECT_LABEL,
@@ -91,6 +92,9 @@ export default function App() {
   const [videoUrlsText, setVideoUrlsText] = useState("");
   const videoUrlsRef = useRef<HTMLTextAreaElement>(null);
   const pastedVideoUrlCount = videoUrlsText.trim().split(/\s+/).filter(Boolean).length;
+  const [siteUrlsText, setSiteUrlsText] = useState("");
+  const siteUrlsRef = useRef<HTMLTextAreaElement>(null);
+  const pastedSiteUrlCount = siteUrlsText.split(/\r?\n/).map(value => value.trim()).filter(Boolean).length;
   // 올린 파일마다 가중치 (파일 이름·크기로 기억해서, 다시 골라도 유지)
   const [uploadWeights, setUploadWeights] = useState<Record<string, number>>({});
   const weightOf = (file: File) => uploadWeights[uploadKey(file)] ?? 1;
@@ -100,7 +104,7 @@ export default function App() {
   const patchOverlay = (patch: Partial<OverlaySettings>) => setOverlay(current => ({ ...current, ...patch }));
   const patchText = (index: number, patch: Partial<TextOverlay>) => setOverlay(current => ({ ...current, texts: current.texts.map((t, i) => (i === index ? { ...t, ...patch } : t)) }));
   // 주제가 비어 있어도 특징·분위기에 내용이 있으면 거기서 주제를 골라 만듭니다.
-  const canStart = Boolean(topic.trim() || uploadFiles.length || videoUrlsText.trim() || features.trim());
+  const canStart = Boolean(topic.trim() || uploadFiles.length || videoUrlsText.trim() || siteUrlsText.trim() || features.trim());
   // 주제를 비우고 영상을 올렸으면 주제를 고를 때 쓸 모델을 미리 받아 둡니다(파일 이름으로 정해지면 받지 않음).
   // 주제를 비우고 올리면 비슷한 주제를 골라 섞으므로(고르면), 비율 안내도 그걸 가정합니다.
   const needsTopicGuess = !topic.trim() && uploadFiles.length > 0;
@@ -253,11 +257,15 @@ export default function App() {
     const typedTopic = (topicRef.current?.value ?? topic).trim();
     const typedFeatures = featuresRef.current?.value ?? features;
     const typedVideoUrlsText = videoUrlsRef.current?.value ?? videoUrlsText;
+    const typedSiteUrlsText = siteUrlsRef.current?.value ?? siteUrlsText;
     const requestedVideoUrls = [...new Set(typedVideoUrlsText.trim().split(/\s+/).filter(Boolean))];
     const normalizedVideoUrls = requestedVideoUrls.map(value => normalizePublicVideoUrl(value)?.url ?? null);
+    const requestedSiteUrls = [...new Set(typedSiteUrlsText.split(/\r?\n/).map(value => value.trim()).filter(Boolean))];
+    const normalizedSiteUrls = requestedSiteUrls.map(normalizeWebsiteUrl);
     if (typedTopic !== topic.trim()) setTopic(topicRef.current?.value ?? topic);
     if (typedFeatures !== features) setFeatures(typedFeatures);
     if (typedVideoUrlsText !== videoUrlsText) setVideoUrlsText(typedVideoUrlsText);
+    if (typedSiteUrlsText !== siteUrlsText) setSiteUrlsText(typedSiteUrlsText);
     if (uploadFiles.length + requestedVideoUrls.length > MAX_PUBLIC_VIDEO_URLS) {
       setStartHint(`직접 올린 영상과 링크는 합쳐 최대 ${MAX_PUBLIC_VIDEO_URLS}개까지 넣을 수 있어요.`);
       return;
@@ -267,6 +275,27 @@ export default function App() {
       setTab("source");
       videoUrlsRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
       videoUrlsRef.current?.focus();
+      return;
+    }
+    if (requestedSiteUrls.length > MAX_SITE_URLS) {
+      setStartHint(`웹사이트 주소는 한 번에 최대 ${MAX_SITE_URLS}개까지 검색할 수 있어요.`);
+      setTab("source");
+      siteUrlsRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      siteUrlsRef.current?.focus();
+      return;
+    }
+    if (normalizedSiteUrls.some(url => !url)) {
+      setStartHint("사이트 주소는 HTTPS 공개 웹사이트 주소로 입력해 주세요. 한 줄에 하나씩 적을 수 있어요.");
+      setTab("source");
+      siteUrlsRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      siteUrlsRef.current?.focus();
+      return;
+    }
+    if (requestedSiteUrls.length && !typedTopic && !typedFeatures.trim()) {
+      setStartHint("사이트에서 찾을 주제나 특징·느낌도 입력해 주세요.");
+      setTab("source");
+      topicRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      topicRef.current?.focus();
       return;
     }
     if (!typedTopic && !uploadFiles.length && !requestedVideoUrls.length && !typedFeatures.trim()) {
@@ -308,12 +337,17 @@ export default function App() {
     try {
       // 도우미를 페이지를 연 뒤에 켰을 수도 있으니 시작할 때 다시 확인합니다.
       let currentHelper = !isMobile && rememberedHelper() ? await connectHelper() : helper;
+      let siteHelper: string | null = null;
+      if (normalizedSiteUrls.length) {
+        const websiteStatus = await detectHelper({ candidates: [PUBLIC_MEDIA_HELPER] });
+        siteHelper = websiteStatus.base ?? PUBLIC_MEDIA_HELPER;
+      }
       if (searchSite === "YouTube" && !currentHelper.ytDlp && !(uploadsOnly && (uploadFiles.length || requestedVideoUrls.length))) {
         currentHelper = await detectHelper({ candidates: [PUBLIC_MEDIA_HELPER] });
         setHelper(currentHelper);
       }
       const pipeline = await runPipeline(
-        { topic: typedTopic, features: typedFeatures, seconds, sourceCount, musicFile, musicStyle, freeMusic, styleOverrides: overrides, licenseMode, searchSite, stockKeys, learnOnline, referenceFiles, uploadFiles, videoUrls: normalizedVideoUrls.filter((url): url is string => Boolean(url)), uploadWeights: uploadFiles.map(weightOf), uploadsOnly, showCredits: overlay.showCredits, title: overlay.title, helper: currentHelper.ytDlp ? currentHelper.base : null },
+        { topic: typedTopic, features: typedFeatures, seconds, sourceCount, musicFile, musicStyle, freeMusic, styleOverrides: overrides, licenseMode, searchSite, stockKeys, learnOnline, referenceFiles, uploadFiles, videoUrls: normalizedVideoUrls.filter((url): url is string => Boolean(url)), siteUrls: normalizedSiteUrls.filter((url): url is string => Boolean(url)), siteHelper, uploadWeights: uploadFiles.map(weightOf), uploadsOnly, showCredits: overlay.showCredits, title: overlay.title, helper: currentHelper.ytDlp ? currentHelper.base : null },
         {
           step: (id, detail, ratio) => setStep({ id, detail, ratio }),
           candidates: setCandidates,
@@ -363,7 +397,7 @@ export default function App() {
 
   /** 입력을 잠깐 저장해 두고 새로고침합니다(올린 파일은 브라우저가 보관할 수 없어 다시 골라야 함). */
   const reloadKeepingInputs = () => {
-    saveDraft({ topic: topicRef.current?.value ?? topic, features: featuresRef.current?.value ?? features, videoUrls: videoUrlsRef.current?.value ?? videoUrlsText, seconds, aspect, sourceCount, licenseMode, searchSite, musicStyle, freeMusic, overrides, overlay, framing, uploadsOnly, learnOnline });
+    saveDraft({ topic: topicRef.current?.value ?? topic, features: featuresRef.current?.value ?? features, videoUrls: videoUrlsRef.current?.value ?? videoUrlsText, siteUrls: siteUrlsRef.current?.value ?? siteUrlsText, seconds, aspect, sourceCount, licenseMode, searchSite, musicStyle, freeMusic, overrides, overlay, framing, uploadsOnly, learnOnline });
     location.reload();
   };
 
@@ -374,6 +408,7 @@ export default function App() {
     if (typeof draft.topic === "string") setTopic(draft.topic);
     if (typeof draft.features === "string") setFeatures(draft.features);
     if (typeof draft.videoUrls === "string") setVideoUrlsText(draft.videoUrls);
+    if (typeof draft.siteUrls === "string") setSiteUrlsText(draft.siteUrls);
     if (typeof draft.seconds === "number") setSeconds(draft.seconds);
     if (typeof draft.aspect === "string") setAspect(draft.aspect as Aspect);
     if (typeof draft.sourceCount === "number") setSourceCount(Math.min(draft.sourceCount, LIMITS.maxSources));
@@ -605,6 +640,22 @@ export default function App() {
                     placeholder="영상 링크를 붙여넣기 · 한 줄에 하나"
                   />
                   <small className="hint">TikTok · X · Vimeo · Facebook 공개 영상만 · 파일 포함 최대 {MAX_PUBLIC_VIDEO_URLS}개</small>
+                </label>
+                <label className="field">
+                  <span className="label">소스를 찾을 웹사이트 <em className="optional">선택</em></span>
+                  <textarea
+                    ref={siteUrlsRef}
+                    className="input"
+                    value={siteUrlsText}
+                    onChange={e => {
+                      setSiteUrlsText(e.target.value);
+                      setStartHint(null);
+                    }}
+                    rows={2}
+                    maxLength={2000}
+                    placeholder="https://example.com · 한 줄에 하나"
+                  />
+                  <small className="hint">입력한 사이트의 공개 페이지 최대 12곳에서 영상 파일·YouTube 임베드를 찾아요. 로그인·DRM·스크립트로만 재생되는 영상은 지원되지 않아요. ({pastedSiteUrlCount}/{MAX_SITE_URLS}개 사이트)</small>
                 </label>
                 <FilePick
                   accept="video/*"

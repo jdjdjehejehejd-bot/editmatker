@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // 실제 네트워크 없이 도우미를 시험하기 위한 가짜 yt-dlp
@@ -209,5 +210,49 @@ describe("로컬 도우미", () => {
     });
     const bad = await fetch(`${base}/api/media?url=${encodeURIComponent("https://example.com/a.mp4")}`, vercel);
     expect(bad.status).toBe(400);
+  });
+
+  it("사이트 검색은 허용된 앱에서만 받고, 찾은 공개 영상 파일만 프록시한다", async () => {
+    const assetUrl = "https://cdn.example.org/public/clip.mp4";
+    let searches = 0;
+    const siteServer = helper.createHelperServer({
+      siteSearcher: async (siteUrl, query) => {
+        searches++;
+        expect(siteUrl).toBe("https://example.org/");
+        expect(query).toBe("test topic");
+        return { entries: [{ id: "fixture", url: assetUrl, pageUrl: siteUrl, title: "Test clip", description: "", relevance: 2 }], scanned: 2 };
+      },
+      siteMediaFetcher: async url => {
+        expect(url).toBe(assetUrl);
+        return { response: Object.assign(Readable.from([Buffer.from("SITEVIDEO")]), { headers: { "content-type": "video/mp4", "content-length": "9" } }) };
+      },
+    });
+    await new Promise(resolve => siteServer.listen(0, "127.0.0.1", resolve));
+    const siteBase = `http://127.0.0.1:${siteServer.address().port}`;
+    try {
+      const denied = await fetch(`${siteBase}/api/site/search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
+        body: JSON.stringify({ siteUrl: "https://example.org/", query: "test topic" }),
+      });
+      expect(denied.status).toBe(403);
+      const response = await fetch(`${siteBase}/api/site/search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://editmatker.vercel.app" },
+        body: JSON.stringify({ siteUrl: "https://example.org/", query: "test topic" }),
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("access-control-allow-origin")).toBe("https://editmatker.vercel.app");
+      expect(await response.json()).toMatchObject({ scanned: 2, entries: [{ id: "fixture", url: assetUrl }] });
+      expect(searches).toBe(1);
+      const media = await fetch(`${siteBase}/api/media?url=${encodeURIComponent(assetUrl)}`);
+      expect(media.status).toBe(200);
+      expect(media.headers.get("content-type")).toBe("video/mp4");
+      expect(await media.text()).toBe("SITEVIDEO");
+      const unknown = await fetch(`${siteBase}/api/media?url=${encodeURIComponent("https://unknown.example/video.mp4")}`);
+      expect(unknown.status).toBe(400);
+    } finally {
+      await new Promise(resolve => siteServer.close(resolve));
+    }
   });
 });

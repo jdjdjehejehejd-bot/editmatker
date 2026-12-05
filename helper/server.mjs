@@ -21,8 +21,10 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "n
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { fetchPublicResource, isSafeWebsiteUrl, searchSite } from "./site-search.mjs";
 
 const PORT = Number(process.env.EDITMATKER_PORT) || 8787;
 const HOST = process.env.EDITMATKER_HOST || "127.0.0.1";
@@ -41,6 +43,11 @@ const DIST_DIR = path.resolve(HERE, "..", "dist");
 // 웹앱과 함께 쓰는 검색·영상 프록시(api/*.ts)를 Node에서 바로 실행할 수 있게 묶은 파일. `pnpm build`가 만듭니다.
 const SERVER_DIST = path.resolve(HERE, "..", "server-dist", "index.mjs");
 const USER_AGENT = "editmatker/2.0 (local helper)";
+const MAX_SITE_REQUEST_BYTES = 12_000;
+const MAX_SITE_MEDIA_BYTES = 80 * 1024 * 1024;
+const SITE_MEDIA_TTL_MS = 2 * 60 * 60 * 1000;
+const siteMediaUrls = new Map();
+const siteSearchCache = new Map();
 
 const EXTRA_ORIGINS = (process.env.EDITMATKER_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
 const ORIGIN_PATTERNS = [
@@ -327,6 +334,65 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+async function readJsonBody(req, limit = MAX_SITE_REQUEST_BYTES) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error("요청이 너무 커요.");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function isKnownVideoFile(url) {
+  try { return /\.(?:mp4|m4v|mov|webm|ogv)(?:$|[?#])/i.test(new URL(url).href); }
+  catch { return false; }
+}
+
+function isDiscoveredSiteMedia(url) {
+  const expiry = siteMediaUrls.get(url);
+  if (!expiry) return false;
+  if (expiry < Date.now()) {
+    siteMediaUrls.delete(url);
+    return false;
+  }
+  return true;
+}
+
+function rememberSiteMedia(url) {
+  siteMediaUrls.set(url, Date.now() + SITE_MEDIA_TTL_MS);
+  if (siteMediaUrls.size > 5000) siteMediaUrls.delete(siteMediaUrls.keys().next().value);
+}
+
+async function serveSiteMedia(mediaUrl, res, fetchMedia = fetchPublicResource) {
+  const { response } = await fetchMedia(mediaUrl, { maxBytes: MAX_SITE_MEDIA_BYTES, accept: "video/*,application/octet-stream;q=0.8,*/*;q=0.2" });
+  const contentType = String(response.headers["content-type"] ?? "").split(";")[0].toLowerCase();
+  const length = Number(response.headers["content-length"]);
+  if ((!contentType.startsWith("video/") && !isKnownVideoFile(mediaUrl)) || (Number.isFinite(length) && length > MAX_SITE_MEDIA_BYTES)) {
+    response.resume();
+    return sendJson(res, 415, { error: "사이트에서 바로 받을 수 있는 공개 영상 파일만 사용할 수 있어요." });
+  }
+  const headers = {
+    "Content-Type": contentType.startsWith("video/") ? contentType : "video/mp4",
+    "Cache-Control": "no-store",
+  };
+  if (Number.isFinite(length) && length > 0) headers["Content-Length"] = String(length);
+  res.writeHead(200, headers);
+  let received = 0;
+  const limiter = new Transform({
+    transform(chunk, _encoding, callback) {
+      received += chunk.length;
+      callback(received > MAX_SITE_MEDIA_BYTES ? new Error("website video too large") : null, received <= MAX_SITE_MEDIA_BYTES ? chunk : undefined);
+    },
+  });
+  try {
+    await pipeline(response, limiter, res);
+  } catch {
+    if (!res.destroyed) res.destroy();
+  }
+}
+
 // --- 웹앱과 함께 쓰는 API 프록시(api/*.ts) 연결 ---------------------------------
 // Vercel 함수로 쓰던 핸들러를 그대로 불러 씁니다. 빌드 전에는 없으므로 한 번만 확인합니다.
 let apiBundle;
@@ -348,7 +414,7 @@ async function pipeWebResponse(res, response) {
   Readable.fromWeb(response.body).pipe(res);
 }
 
-export function createHelperServer() {
+export function createHelperServer({ siteSearcher = searchSite, siteMediaFetcher = fetchPublicResource } = {}) {
   return createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const origin = req.headers.origin;
@@ -357,17 +423,43 @@ export function createHelperServer() {
       res.setHeader("Vary", "Origin");
       res.setHeader("Access-Control-Allow-Private-Network", "true");
       res.setHeader("Access-Control-Expose-Headers", "Content-Length");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type");
     } else if (origin && url.pathname.startsWith("/api/")) {
       return sendJson(res, 403, { error: "허용되지 않은 웹앱 주소예요." });
     }
     if (req.method === "OPTIONS") {
-      res.setHeader("Access-Control-Allow-Methods", "GET");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST");
       res.writeHead(204);
       return res.end();
     }
-    if (req.method !== "GET") return sendJson(res, 405, { error: "GET만 지원해요." });
+    if (req.method !== "GET" && !(req.method === "POST" && url.pathname === "/api/site/search")) return sendJson(res, 405, { error: "지원하지 않는 요청이에요." });
 
     try {
+      if (url.pathname === "/api/site/search") {
+        if (!origin || !isAllowedOrigin(origin)) return sendJson(res, 403, { error: "허용되지 않은 웹앱 주소예요." });
+        const body = await readJsonBody(req);
+        const siteUrl = String(body?.siteUrl ?? "").trim();
+        const query = String(body?.query ?? "").trim().slice(0, 200);
+        if (!isSafeWebsiteUrl(siteUrl)) return sendJson(res, 400, { error: "HTTPS 공개 웹사이트 주소를 확인해 주세요." });
+        if (!query) return sendJson(res, 400, { error: "검색할 주제를 입력해 주세요." });
+        const cacheKey = `${siteUrl}\n${query.toLocaleLowerCase()}`;
+        const cached = siteSearchCache.get(cacheKey);
+        let result;
+        if (cached && cached.expiresAt > Date.now()) result = cached.result;
+        else {
+          result = await siteSearcher(siteUrl, query);
+          const entries = [];
+          for (const entry of (result.entries ?? []).slice(0, 16)) {
+            if (!entry?.url || (!isSafeWebsiteUrl(entry.url) && !isAllowedMediaUrl(entry.url))) continue;
+            if (!entry.embedded && isSafeWebsiteUrl(entry.url)) rememberSiteMedia(entry.url);
+            entries.push(entry);
+          }
+          result = { entries, scanned: Math.min(12, Math.max(0, Number(result.scanned) || 0)) };
+          siteSearchCache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, result });
+          if (siteSearchCache.size > 500) siteSearchCache.delete(siteSearchCache.keys().next().value);
+        }
+        return sendJson(res, 200, result);
+      }
       if (url.pathname === "/api/health") {
         const healthStarted = performance.now();
         sampleTmpUsage();
@@ -399,7 +491,10 @@ export function createHelperServer() {
           const proxied = await api.media(toRequest(req, url));
           if (proxied.status !== 400) return await pipeWebResponse(res, proxied);
         }
-        if (!isAllowedMediaUrl(mediaUrl)) return sendJson(res, 400, { error: "지원하는 공개 영상 주소만 받을 수 있어요." });
+        if (!isAllowedMediaUrl(mediaUrl)) {
+          if (!isDiscoveredSiteMedia(mediaUrl)) return sendJson(res, 400, { error: "지원하는 공개 영상 주소만 받을 수 있어요." });
+          return await serveSiteMedia(mediaUrl, res, siteMediaFetcher);
+        }
         const { file, release } = await acquireMedia(mediaUrl);
         let released = false;
         const cleanup = () => {

@@ -20,6 +20,7 @@ import { describeError, downloadSource, findSources, MAX_PUBLIC_VIDEO_URLS, publ
 import { applyProfile, buildProfile, describeProfile, type ReferenceAnalysis, type StyleProfile } from "./learn";
 import { analyzeReference } from "./reference";
 import { searchReferenceEdits } from "./social";
+import { searchWebsiteSources } from "./websites";
 import { applyOverrides, defaultBpm, parseStyle, type EditStyle, type Mood, type MusicStyle, type StyleOverrides } from "./style";
 
 export type StepId = "topic" | "search" | "learn" | "download" | "analyze" | "plan" | "render";
@@ -70,6 +71,10 @@ export interface PipelineInput {
   uploadFiles?: File[];
   /** TikTok·X·Vimeo·Facebook의 공개 영상 페이지 링크 */
   videoUrls?: string[];
+  /** 공개 접근 가능한 사이트에서 추가로 찾을 영상의 시작 주소 */
+  siteUrls?: string[];
+  /** 공개 사이트 검색·영상 프록시 서버 주소 */
+  siteHelper?: string | null;
   /** 올린 파일마다 가중치 (uploadFiles와 같은 순서, 기본 ×1) */
   uploadWeights?: number[];
   /** 영상을 찾지 않고 올린 영상만 편집 (주제는 제목·스타일·참고 에딧 학습에만 씀) */
@@ -171,7 +176,9 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
   const publicSources = rawVideoUrls.map(url => publicVideoSource(url, input.helper ?? undefined));
   if (publicSources.some(source => !source)) throw new Error("지원하는 공개 영상 링크가 아니에요. TikTok, X, Vimeo, Facebook의 영상 주소를 확인해 주세요.");
   const validPublicSources = [...new Map(publicSources.filter((source): source is SourceVideo => Boolean(source)).map(source => [source.id, source])).values()];
+  const siteUrls = [...new Set((input.siteUrls ?? []).map(url => url.trim()).filter(Boolean))].slice(0, 3);
   if (!specs.length && !uploads.length && !validPublicSources.length && !input.features.trim()) throw new Error("주제나 특징·분위기를 입력하거나, 편집할 영상·공개 링크를 추가해 주세요.");
+  if (siteUrls.length && !specs.length && !input.features.trim()) throw new Error("사이트에서 영상을 찾으려면 주제나 특징·느낌도 입력해 주세요.");
   const searchSite = input.searchSite ?? "auto";
   const willSearch = !(input.uploadsOnly && (uploads.length || validPublicSources.length));
   if (willSearch && input.licenseMode === "reusable" && (searchSite === "YouTube" || searchSite === "Reddit")) throw new Error("선택한 사이트는 재사용 가능 영상만 검색할 수 없어요. 다른 사이트를 고르거나 라이선스 설정을 바꿔 주세요.");
@@ -238,7 +245,8 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
   const badTopic = infos.find(info => !isTopicAllowed(info, policy));
   if (badTopic) throw new GenerationBlockedError(`생성 불가 — 주제 "${badTopic.query}"는 검열 대상이에요.`);
 
-  const where = searchSite !== "auto" ? searchSite : input.licenseMode === "any" ? (input.helper ? "YouTube·Reddit·스톡 영상" : "Reddit·스톡 영상") : "Wikimedia Commons·Internet Archive·스톡 영상";
+  const whereBase = searchSite !== "auto" ? searchSite : input.licenseMode === "any" ? (input.helper ? "YouTube·Reddit·스톡 영상" : "Reddit·스톡 영상") : "Wikimedia Commons·Internet Archive·스톡 영상";
+  const where = siteUrls.length ? `${whereBase}·입력한 웹사이트` : whereBase;
   const queriesFor = (info: TopicInfo) =>
     input.licenseMode === "any" ? expandQueries(info, style.searchHints).map(q => q.q) : [info.englishLabel ?? info.label, ...(info.related ?? []).slice(0, 3)];
   // "올린 영상만 편집"이면 영상을 찾지 않습니다(올린 영상이 있을 때만).
@@ -257,7 +265,18 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
     const queryCount = groups.reduce((sum, g) => sum + g.queries.length, 0);
     if (list.length && searching) events.step("search", detail ?? `${where}에서 ${queryCount}가지 검색어로 찾는 중`);
     const found = searching
-      ? await Promise.all(list.map(({ info }) => findSources(info, style.searchHints, input.licenseMode, input.helper, signal, input.stockKeys, searchSite)))
+      ? await Promise.all(list.map(async ({ info }) => {
+          const [standard, websites] = await Promise.all([
+            findSources(info, style.searchHints, input.licenseMode, input.helper, signal, input.stockKeys, searchSite),
+            input.licenseMode === "reusable"
+              ? Promise.resolve({ sources: [] as SourceVideo[], reports: siteUrls.map(() => ({ provider: "웹사이트" as const, usable: 0, scanned: 0, error: "사이트 영상의 재사용 허가를 확인할 수 없어 검색하지 않았어요." })) })
+              : searchWebsiteSources(siteUrls, info, input.siteHelper ?? null, signal),
+          ]);
+          return {
+            sources: [...standard.sources, ...websites.sources].filter((source, index, all) => all.findIndex(other => other.id === source.id) === index),
+            reports: [...standard.reports, ...websites.reports],
+          };
+        }))
       : list.map(() => ({ sources: [] as SourceVideo[], reports: [] as SearchReport[] }));
     const eligible = list.map(({ info }, i) => {
       // 검열: 제목·채널·분류에 금지어가 있거나 출처가 성인물로 표시한 영상은 받지 않습니다.

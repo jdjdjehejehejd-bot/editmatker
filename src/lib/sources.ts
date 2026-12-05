@@ -10,9 +10,8 @@ import { topicNames, type TopicInfo } from "./topic";
 
 export { resolveTopic, type TopicInfo } from "./topic";
 
-export type Provider = "YouTube" | "Reddit" | "TikTok" | "X" | "Vimeo" | "Facebook" | "Wikimedia Commons" | "Internet Archive" | "Pexels" | "Pixabay" | "Mixkit" | "내 영상";
-
-/** 새 검색 API나 크롤러 없이 기존 검색 경로가 있는 사이트만 고를 수 있습니다. */
+export type Provider = "YouTube" | "Reddit" | "TikTok" | "X" | "Vimeo" | "Facebook" | "웹사이트" | "Wikimedia Commons" | "Internet Archive" | "Pexels" | "Pixabay" | "Mixkit" | "내 영상";
+/** 플랫폼 검색은 지원되는 경로가 있는 출처만 고를 수 있습니다. */
 export const SEARCH_SITES = ["auto", "YouTube", "Reddit", "Wikimedia Commons", "Internet Archive", "Mixkit"] as const;
 export type SearchSite = (typeof SEARCH_SITES)[number];
 
