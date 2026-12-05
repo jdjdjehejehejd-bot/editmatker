@@ -2,8 +2,9 @@
 //
 // 브라우저는 YouTube·Reddit 영상을 직접 내려받을 수 없으므로(CORS, 서명된 스트림 주소),
 // 도우미가 yt-dlp로 영상을 받아 웹앱에 넘겨 줍니다.
+// Render에 올리면 이 서버 하나가 웹앱(dist)·검색·영상 프록시(api/*.ts)·도우미를 모두 맡습니다.
 //
-//   pnpm helper            # http://localhost:8787
+//   pnpm build && pnpm helper   # http://localhost:8787 (웹앱 + API + 도우미)
 //
 // 필요: yt-dlp (필수), ffmpeg (있으면 영상+소리 병합, 없으면 소리 포함 단일 파일로 받음)
 // 환경 변수:
@@ -20,22 +21,32 @@ import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { Readable } from "node:stream";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PORT = Number(process.env.EDITMATKER_PORT) || 8787;
 const HOST = process.env.EDITMATKER_HOST || "127.0.0.1";
 const YTDLP = process.env.EDITMATKER_YTDLP || "yt-dlp";
 const EXTRA_ARGS = (process.env.EDITMATKER_YTDLP_ARGS || "").split(/\s+/).filter(Boolean);
+// Render의 Secret Files에 쿠키를 /opt/render/cookies.txt 로 올려 두면 자동으로 씁니다.
+// YouTube가 데이터센터 IP를 "봇이 아닌지 확인"으로 막을 때 로그인 쿠키가 있으면 통과합니다.
+const COOKIE_FILE = process.env.EDITMATKER_COOKIES || "/opt/render/cookies.txt";
+const USE_COOKIES = existsSync(COOKIE_FILE) && !EXTRA_ARGS.some(arg => arg.startsWith("--cookies"));
+if (USE_COOKIES) EXTRA_ARGS.push("--cookies", COOKIE_FILE);
 const CACHE_DIR = path.join(tmpdir(), "editmatker-cache");
 const CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_FILESIZE = "150M";
 const MAX_DURATION = 25 * 60;
-const DIST_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "dist");
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DIST_DIR = path.resolve(HERE, "..", "dist");
+// 웹앱과 함께 쓰는 검색·영상 프록시(api/*.ts)를 Node에서 바로 실행할 수 있게 묶은 파일. `pnpm build`가 만듭니다.
+const SERVER_DIST = path.resolve(HERE, "..", "server-dist", "index.mjs");
 const USER_AGENT = "editmatker/2.0 (local helper)";
 
 const EXTRA_ORIGINS = (process.env.EDITMATKER_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
 const ORIGIN_PATTERNS = [
   /^https:\/\/editmatker(-[a-z0-9-]+)?\.vercel\.app$/,
+  /^https:\/\/[a-z0-9-]+\.onrender\.com$/,
   /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/,
 ];
 
@@ -168,6 +179,27 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+// --- 웹앱과 함께 쓰는 API 프록시(api/*.ts) 연결 ---------------------------------
+// Vercel 함수로 쓰던 핸들러를 그대로 불러 씁니다. 빌드 전에는 없으므로 한 번만 확인합니다.
+let apiBundle;
+async function apiHandlers() {
+  if (apiBundle !== undefined) return apiBundle;
+  apiBundle = existsSync(SERVER_DIST) ? await import(pathToFileURL(SERVER_DIST).href) : null;
+  return apiBundle;
+}
+
+/** Node 요청을 핸들러가 받는 Request로 바꿉니다 */
+function toRequest(req, url) {
+  return new Request(new URL(`${url.pathname}${url.search}`, `http://${req.headers.host ?? "localhost"}`), { method: "GET", headers: req.headers });
+}
+
+/** 핸들러가 돌려준 Response를 그대로 흘려보냅니다(영상 스트리밍 포함) */
+async function pipeWebResponse(res, response) {
+  res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
+  if (!response.body) return res.end();
+  Readable.fromWeb(response.body).pipe(res);
+}
+
 export function createHelperServer() {
   return createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -190,7 +222,7 @@ export function createHelperServer() {
     try {
       if (url.pathname === "/api/health") {
         const version = await ytdlpVersion();
-        return sendJson(res, 200, { ok: true, ytDlp: version, ffmpeg: hasFfmpeg });
+        return sendJson(res, 200, { ok: true, ytDlp: version, ffmpeg: hasFfmpeg, cookies: USE_COOKIES });
       }
       if (url.pathname === "/api/youtube/search" || url.pathname === "/api/reddit/search") {
         const q = (url.searchParams.get("q") ?? "").trim().slice(0, 200);
@@ -199,8 +231,20 @@ export function createHelperServer() {
         const result = url.pathname.startsWith("/api/youtube") ? { entries: await searchYouTube(q, limit) } : await searchReddit(q, limit);
         return sendJson(res, 200, result);
       }
+      if (url.pathname === "/api/reddit" || url.pathname === "/api/stock") {
+        const api = await apiHandlers();
+        if (!api) return sendJson(res, 501, { error: "검색 프록시가 아직 빌드되지 않았어요. `pnpm build`를 먼저 실행하세요." });
+        return pipeWebResponse(res, await (url.pathname === "/api/reddit" ? api.reddit : api.stock)(toRequest(req, url)));
+      }
       if (url.pathname === "/api/media") {
         const mediaUrl = url.searchParams.get("url") ?? "";
+        // 스톡·Internet Archive·음악처럼 브라우저가 직접 못 받는 파일은 프록시로 그대로 흘려보냅니다.
+        // 프록시가 받을 수 없는 주소(400)면 아래 yt-dlp 경로로 넘어갑니다(YouTube·Reddit 페이지).
+        const api = await apiHandlers();
+        if (api?.media) {
+          const proxied = await api.media(toRequest(req, url));
+          if (proxied.status !== 400) return await pipeWebResponse(res, proxied);
+        }
         if (!isAllowedMediaUrl(mediaUrl)) return sendJson(res, 400, { error: "YouTube·Reddit 주소만 받을 수 있어요." });
         const file = await downloadMedia(mediaUrl);
         const info = await stat(file);
@@ -224,6 +268,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const where = HOST === "127.0.0.1" ? `http://localhost:${PORT}` : `http://${HOST}:${PORT}`;
     console.log(`editmatker 도우미: ${where}`);
     console.log(version ? `  yt-dlp ${version} · ffmpeg ${hasFfmpeg ? "있음" : "없음 (단일 파일 형식으로 받음)"}` : "  ⚠ yt-dlp를 찾지 못했어요. https://github.com/yt-dlp/yt-dlp#installation 을 참고해 설치하세요.");
-    console.log("  웹앱(https://editmatker.vercel.app 또는 이 주소)에서 YouTube·Reddit 영상을 쓸 수 있어요.");
+    console.log(existsSync(DIST_DIR) ? "  웹앱과 검색·영상 API도 이 서버가 함께 제공해요." : "  웹앱이 아직 빌드되지 않아 API·도우미만 제공해요(`pnpm build`).");
+    if (USE_COOKIES) console.log(`  쿠키 사용: ${COOKIE_FILE}`);
   });
 }
