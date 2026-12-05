@@ -12,6 +12,10 @@ export { resolveTopic, type TopicInfo } from "./topic";
 
 export type Provider = "YouTube" | "Reddit" | "TikTok" | "X" | "Vimeo" | "Facebook" | "Wikimedia Commons" | "Internet Archive" | "Pexels" | "Pixabay" | "Mixkit" | "내 영상";
 
+/** 새 검색 API나 크롤러 없이 기존 검색 경로가 있는 사이트만 고를 수 있습니다. */
+export const SEARCH_SITES = ["auto", "YouTube", "Reddit", "Wikimedia Commons", "Internet Archive", "Mixkit"] as const;
+export type SearchSite = (typeof SEARCH_SITES)[number];
+
 export const MAX_PUBLIC_VIDEO_URLS = 8;
 
 /** 새 사이트의 공개 영상 페이지 주소만 고릅니다. 짧은 추적 쿼리는 제거합니다. */
@@ -514,12 +518,13 @@ export async function findSources(
   mode: LicenseMode,
   helper: string | null,
   signal?: AbortSignal,
-  stockKeys: StockKeys = { pexels: "", pixabay: "" }
+  stockKeys: StockKeys = { pexels: "", pixabay: "" },
+  site: SearchSite = "auto"
 ): Promise<{ sources: SourceVideo[]; reports: SearchReport[] }> {
-  const key = JSON.stringify([topic, hints, mode, helper, stockKeys]);
+  const key = JSON.stringify([topic, hints, mode, helper, stockKeys, site]);
   const cached = searches.get(key);
   if (cached && Date.now() - cached.at < SEARCH_TTL) return { sources: [...cached.sources], reports: cached.reports.map(r => ({ ...r })) };
-  const result = await searchAllSources(topic, hints, mode, helper, signal, stockKeys);
+  const result = await searchAllSources(topic, hints, mode, helper, signal, stockKeys, site);
   // 키가 없어 못 쓴 출처(Pexels·Pixabay)는 다시 해도 같으므로 오류로 치지 않습니다.
   if (result.reports.every(r => !r.error || r.error === "API 키 필요")) searches.set(key, { at: Date.now(), ...result });
   return result;
@@ -531,7 +536,8 @@ async function searchAllSources(
   mode: LicenseMode,
   helper: string | null,
   signal: AbortSignal | undefined,
-  stockKeys: StockKeys
+  stockKeys: StockKeys,
+  site: SearchSite
 ): Promise<{ sources: SourceVideo[]; reports: SearchReport[] }> {
   const reports: SearchReport[] = [];
   const run = async (provider: Provider, search: (stats: SearchStats) => Promise<SourceVideo[]>) => {
@@ -548,17 +554,18 @@ async function searchAllSources(
     }
   };
   const social = mode === "any";
+  const selected = (provider: Provider) => site === "auto" || site === provider;
   const results = await Promise.all([
-    social && helper ? run("YouTube", () => searchYouTube(topic, hints, helper, signal)) : Promise.resolve([]),
-    social ? run("Reddit", stats => searchReddit(topic, hints, helper, signal, stats)) : Promise.resolve([]),
-    run("Wikimedia Commons", stats => searchCommons(topic, hints, mode, signal, stats)),
-    run("Internet Archive", stats => searchArchive(topic, hints, mode, signal, stats)),
-    run("Pexels", stats => searchStock("pexels", topic, hints, stockKeys, signal, stats)),
-    run("Pixabay", stats => searchStock("pixabay", topic, hints, stockKeys, signal, stats)),
-    run("Mixkit", stats => searchStock("mixkit", topic, hints, stockKeys, signal, stats)),
+    selected("YouTube") && social && helper ? run("YouTube", () => searchYouTube(topic, hints, helper, signal)) : Promise.resolve([]),
+    selected("Reddit") && social ? run("Reddit", stats => searchReddit(topic, hints, helper, signal, stats)) : Promise.resolve([]),
+    selected("Wikimedia Commons") ? run("Wikimedia Commons", stats => searchCommons(topic, hints, mode, signal, stats)) : Promise.resolve([]),
+    selected("Internet Archive") ? run("Internet Archive", stats => searchArchive(topic, hints, mode, signal, stats)) : Promise.resolve([]),
+    selected("Pexels") ? run("Pexels", stats => searchStock("pexels", topic, hints, stockKeys, signal, stats)) : Promise.resolve([]),
+    selected("Pixabay") ? run("Pixabay", stats => searchStock("pixabay", topic, hints, stockKeys, signal, stats)) : Promise.resolve([]),
+    selected("Mixkit") ? run("Mixkit", stats => searchStock("mixkit", topic, hints, stockKeys, signal, stats)) : Promise.resolve([]),
   ]);
   const unique = new Map<string, SourceVideo>();
-  for (const source of results.flat()) if (!unique.has(source.id)) unique.set(source.id, source);
+  for (const source of results.flat()) if ((site === "auto" || source.provider === site) && !unique.has(source.id)) unique.set(source.id, source);
   return { sources: rankSources([...unique.values()], topic), reports };
 }
 

@@ -16,7 +16,7 @@ import { downloadTrack, findFreeMusic, rememberTrack, trackCredit, type FreeTrac
 import { countKeywordHits } from "./style";
 import { allocateSlots, combinedTitle, createTopicMatcher, expandQueries, mentionsSports, parseTopicInput } from "./topic";
 import type { StockKeys } from "./stock";
-import { describeError, downloadSource, findSources, MAX_PUBLIC_VIDEO_URLS, publicVideoSource, REASON, summarizeReports, resolveTopic, uploadedSource, type LicenseMode, type SearchReport, type SourceVideo, type TopicInfo } from "./sources";
+import { describeError, downloadSource, findSources, MAX_PUBLIC_VIDEO_URLS, publicVideoSource, REASON, summarizeReports, resolveTopic, uploadedSource, type LicenseMode, type SearchReport, type SearchSite, type SourceVideo, type TopicInfo } from "./sources";
 import { applyProfile, buildProfile, describeProfile, type ReferenceAnalysis, type StyleProfile } from "./learn";
 import { analyzeReference } from "./reference";
 import { searchReferenceEdits } from "./social";
@@ -54,6 +54,8 @@ export interface PipelineInput {
   features: string;
   seconds: number;
   licenseMode: LicenseMode;
+  /** 주제 검색 시 사용할 기존 검색 사이트(기본 자동) */
+  searchSite?: SearchSite;
   /** 로컬 도우미 주소 (YouTube 영상에 필요) */
   helper: string | null;
   /** Pexels·Pixabay API 키 (비어 있으면 서버 환경 변수 키를 씀) */
@@ -170,6 +172,10 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
   if (publicSources.some(source => !source)) throw new Error("지원하는 공개 영상 링크가 아니에요. TikTok, X, Vimeo, Facebook의 영상 주소를 확인해 주세요.");
   const validPublicSources = [...new Map(publicSources.filter((source): source is SourceVideo => Boolean(source)).map(source => [source.id, source])).values()];
   if (!specs.length && !uploads.length && !validPublicSources.length && !input.features.trim()) throw new Error("주제나 특징·분위기를 입력하거나, 편집할 영상·공개 링크를 추가해 주세요.");
+  const searchSite = input.searchSite ?? "auto";
+  const willSearch = !(input.uploadsOnly && (uploads.length || validPublicSources.length));
+  if (willSearch && input.licenseMode === "reusable" && (searchSite === "YouTube" || searchSite === "Reddit")) throw new Error("선택한 사이트는 재사용 가능 영상만 검색할 수 없어요. 다른 사이트를 고르거나 라이선스 설정을 바꿔 주세요.");
+  if (willSearch && searchSite === "YouTube" && !input.helper) throw new Error("YouTube 검색을 위해 도우미를 연결해 주세요.");
   // 주제를 비웠으면 알아서 고릅니다.
   // 1) 특징·분위기 문장에 나오는 대상(예: "뉴진스 무대 장면 위주로" → 뉴진스)
   // 2) 영상만 올렸으면 올린 영상(파일 이름 → 장면)
@@ -232,11 +238,11 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
   const badTopic = infos.find(info => !isTopicAllowed(info, policy));
   if (badTopic) throw new GenerationBlockedError(`생성 불가 — 주제 "${badTopic.query}"는 검열 대상이에요.`);
 
-  const where = input.licenseMode === "any" ? (input.helper ? "YouTube·Reddit·스톡 영상" : "Reddit·스톡 영상") : "Wikimedia Commons·Internet Archive·스톡 영상";
+  const where = searchSite !== "auto" ? searchSite : input.licenseMode === "any" ? (input.helper ? "YouTube·Reddit·스톡 영상" : "Reddit·스톡 영상") : "Wikimedia Commons·Internet Archive·스톡 영상";
   const queriesFor = (info: TopicInfo) =>
     input.licenseMode === "any" ? expandQueries(info, style.searchHints).map(q => q.q) : [info.englishLabel ?? info.label, ...(info.related ?? []).slice(0, 3)];
   // "올린 영상만 편집"이면 영상을 찾지 않습니다(올린 영상이 있을 때만).
-  const searching = !(input.uploadsOnly && (uploads.length || validPublicSources.length));
+  const searching = willSearch;
 
   // 주제마다 쓸 수 있는 후보를 고릅니다(검열·관련성). 여러 주제에 같은 영상이 걸리면 아래에서 한 주제에만 줍니다.
   const censoredIds = new Set<string>();
@@ -251,7 +257,7 @@ export async function runPipeline(input: PipelineInput, events: PipelineEvents, 
     const queryCount = groups.reduce((sum, g) => sum + g.queries.length, 0);
     if (list.length && searching) events.step("search", detail ?? `${where}에서 ${queryCount}가지 검색어로 찾는 중`);
     const found = searching
-      ? await Promise.all(list.map(({ info }) => findSources(info, style.searchHints, input.licenseMode, input.helper, signal, input.stockKeys)))
+      ? await Promise.all(list.map(({ info }) => findSources(info, style.searchHints, input.licenseMode, input.helper, signal, input.stockKeys, searchSite)))
       : list.map(() => ({ sources: [] as SourceVideo[], reports: [] as SearchReport[] }));
     const eligible = list.map(({ info }, i) => {
       // 검열: 제목·채널·분류에 금지어가 있거나 출처가 성인물로 표시한 영상은 받지 않습니다.
