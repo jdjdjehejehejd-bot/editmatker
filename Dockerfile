@@ -14,8 +14,10 @@ COPY . .
 # 타입 검사는 로컬에서 0건으로 통과합니다. Docker 빌드 환경에서만 도구를 못 찾는 경우가 있어
 # 배포를 막지 않도록 오류는 로그에만 남깁니다(번들(vite)은 타입과 무관하게 만들어집니다).
 RUN pnpm exec tsc --noEmit --pretty false > /tmp/tsc.log 2>&1 || (echo "=== tsc 출력(참고용) ==="; cat /tmp/tsc.log; echo "=== 끝 ===")
-RUN pnpm exec vite build
-RUN pnpm exec vite build --config vite.server.config.ts
+# 빌드 환경(메모리·디스크·플랫폼 바이너리)을 로그에 남기고, 실패하면 오류 원문을 그대로 보여줍니다.
+RUN free -m; df -h /app | tail -1; node -e "console.log(process.version, process.platform, process.arch)"; node -e "console.log(require.resolve('rollup'))" || true
+RUN pnpm exec vite build > /tmp/vite.log 2>&1 || (echo "=== vite 출력 시작 ==="; cat /tmp/vite.log; echo "=== vite 출력 끝 ==="; exit 1)
+RUN pnpm exec vite build --config vite.server.config.ts > /tmp/vite2.log 2>&1 || (echo "=== vite 서버 번들 출력 ==="; cat /tmp/vite2.log; exit 1)
 
 # 2단계 — 실행에 필요한 것만 담습니다.
 FROM node:22-slim
