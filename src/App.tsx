@@ -8,13 +8,13 @@ import { MAX_UPLOADS, runPipeline, type LoadedSource, type PipelineResult, type 
 import { ASPECT_SIZE, renderEdit, type Aspect } from "./lib/render";
 import type { EditPlan } from "./lib/plan";
 import { canShareFile, isMobile, keepScreenOn, LIMITS, unlockAudio } from "./lib/device";
-import { detectHelper, rememberedHelper, type HelperStatus } from "./lib/social";
+import { detectHelper, PUBLIC_MEDIA_HELPER, rememberedHelper, type HelperStatus } from "./lib/social";
 import { loadStockKeys, saveStockKeys, type StockKeys } from "./lib/stock";
 import { checkUserInput, isNsfwRequested, isTextAllowed } from "./lib/moderation";
 import { BUILTIN_PRESETS, loadPresets, matchesPreset, savePresets, upsertPreset, type Preset, type PresetSettings } from "./lib/presets";
 import { parseTopicInput, type TopicSpec } from "./lib/topic";
 import { describeProfile } from "./lib/learn";
-import { MAX_PUBLIC_VIDEO_URLS, normalizePublicVideoUrl, type LicenseMode, type SourceVideo } from "./lib/sources";
+import { MAX_PUBLIC_VIDEO_URLS, normalizePublicVideoUrl, SEARCH_SITES, type LicenseMode, type SearchSite, type SourceVideo } from "./lib/sources";
 import {
   applyOverrides,
   EFFECT_LABEL,
@@ -80,6 +80,7 @@ export default function App() {
   const [seconds, setSeconds] = useState(30);
   const [aspect, setAspect] = useState<Aspect>("9:16");
   const [sourceCount, setSourceCount] = useState(LIMITS.defaultSources);
+  const [searchSite, setSearchSite] = useState<SearchSite>("auto");
   const [musicFile, setMusicFile] = useState<File | null>(null);
   const [learnOnline, setLearnOnline] = useState(false);
   const [musicStyle, setMusicStyle] = useState<MusicStyle>("auto");
@@ -306,9 +307,13 @@ export default function App() {
     stageRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     try {
       // 도우미를 페이지를 연 뒤에 켰을 수도 있으니 시작할 때 다시 확인합니다.
-      const currentHelper = !isMobile && rememberedHelper() ? await connectHelper() : helper;
+      let currentHelper = !isMobile && rememberedHelper() ? await connectHelper() : helper;
+      if (searchSite === "YouTube" && !currentHelper.ytDlp && !(uploadsOnly && (uploadFiles.length || requestedVideoUrls.length))) {
+        currentHelper = await detectHelper({ candidates: [PUBLIC_MEDIA_HELPER] });
+        setHelper(currentHelper);
+      }
       const pipeline = await runPipeline(
-        { topic: typedTopic, features: typedFeatures, seconds, sourceCount, musicFile, musicStyle, freeMusic, styleOverrides: overrides, licenseMode, stockKeys, learnOnline, referenceFiles, uploadFiles, videoUrls: normalizedVideoUrls.filter((url): url is string => Boolean(url)), uploadWeights: uploadFiles.map(weightOf), uploadsOnly, showCredits: overlay.showCredits, title: overlay.title, helper: currentHelper.ytDlp ? currentHelper.base : null },
+        { topic: typedTopic, features: typedFeatures, seconds, sourceCount, musicFile, musicStyle, freeMusic, styleOverrides: overrides, licenseMode, searchSite, stockKeys, learnOnline, referenceFiles, uploadFiles, videoUrls: normalizedVideoUrls.filter((url): url is string => Boolean(url)), uploadWeights: uploadFiles.map(weightOf), uploadsOnly, showCredits: overlay.showCredits, title: overlay.title, helper: currentHelper.ytDlp ? currentHelper.base : null },
         {
           step: (id, detail, ratio) => setStep({ id, detail, ratio }),
           candidates: setCandidates,
@@ -358,7 +363,7 @@ export default function App() {
 
   /** 입력을 잠깐 저장해 두고 새로고침합니다(올린 파일은 브라우저가 보관할 수 없어 다시 골라야 함). */
   const reloadKeepingInputs = () => {
-    saveDraft({ topic: topicRef.current?.value ?? topic, features: featuresRef.current?.value ?? features, videoUrls: videoUrlsRef.current?.value ?? videoUrlsText, seconds, aspect, sourceCount, licenseMode, musicStyle, freeMusic, overrides, overlay, framing, uploadsOnly, learnOnline });
+    saveDraft({ topic: topicRef.current?.value ?? topic, features: featuresRef.current?.value ?? features, videoUrls: videoUrlsRef.current?.value ?? videoUrlsText, seconds, aspect, sourceCount, licenseMode, searchSite, musicStyle, freeMusic, overrides, overlay, framing, uploadsOnly, learnOnline });
     location.reload();
   };
 
@@ -373,6 +378,7 @@ export default function App() {
     if (typeof draft.aspect === "string") setAspect(draft.aspect as Aspect);
     if (typeof draft.sourceCount === "number") setSourceCount(Math.min(draft.sourceCount, LIMITS.maxSources));
     if (draft.licenseMode === "any" || draft.licenseMode === "reusable") setLicenseMode(draft.licenseMode);
+    if (typeof draft.searchSite === "string" && (SEARCH_SITES as readonly string[]).includes(draft.searchSite)) setSearchSite(draft.searchSite as SearchSite);
     if (typeof draft.musicStyle === "string") setMusicStyle(draft.musicStyle as MusicStyle);
     if (typeof draft.freeMusic === "boolean") setFreeMusic(draft.freeMusic);
     if (draft.overrides && typeof draft.overrides === "object") setOverrides(draft.overrides as StyleOverrides);
@@ -555,6 +561,17 @@ export default function App() {
                 <label className="field">
                   <span className="label">원하는 느낌 <em className="optional">선택</em></span>
                   <textarea ref={featuresRef} className="input" value={features} onChange={e => setFeatures(e.target.value)} rows={2} maxLength={300} placeholder="예: 웅장하게, 빠른 컷" />
+                </label>
+                <label className="field">
+                  <span className="label">영상 찾을 사이트</span>
+                  <select className="input" value={searchSite} onChange={e => {
+                    const site = e.target.value as SearchSite;
+                    setSearchSite(site);
+                    if (site === "YouTube" || site === "Reddit") setLicenseMode("any");
+                  }}>
+                    {SEARCH_SITES.map(site => <option key={site} value={site}>{site === "auto" ? "자동으로 여러 사이트에서 찾기" : site}</option>)}
+                  </select>
+                  <small className="hint">주제로 검색해요. TikTok·X·Vimeo·Facebook은 아래에 영상 링크를 직접 넣어 주세요.</small>
                 </label>
                 <details className="simple-fold">
                   <summary>예시와 저장된 설정</summary>
@@ -889,7 +906,10 @@ export default function App() {
 
               <div className="field">
                 <span className="label">영상 라이선스</span>
-                <Segmented options={["any", "reusable"] as LicenseMode[]} value={licenseMode} onChange={setLicenseMode} format={mode => (mode === "any" ? "모든 공개 영상" : "재사용 가능만")} />
+                <Segmented options={["any", "reusable"] as LicenseMode[]} value={licenseMode} onChange={mode => {
+                  setLicenseMode(mode);
+                  if (mode === "reusable" && (searchSite === "YouTube" || searchSite === "Reddit")) setSearchSite("auto");
+                }} format={mode => (mode === "any" ? "모든 공개 영상" : "재사용 가능만")} />
                 <small className="hint">
                   {licenseMode === "any"
                     ? "공개 영상도 게시 전 원작자 허락이 필요할 수 있어요."
