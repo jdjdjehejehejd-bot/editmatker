@@ -24,6 +24,7 @@ export interface FreeTrack {
 const OPENVERSE = "https://api.openverse.org/v1/audio/";
 /** 분위기별 검색어 — 음악 장르·느낌을 영어로. 매번 같은 곡만 나오지 않게 여러 개 중에서 고릅니다(첫 번째가 대표). */
 export const MUSIC_QUERIES: Record<Mood, string[]> = {
+  natural: ["soft instrumental background", "minimal chill beat", "gentle acoustic instrumental", "ambient background music", "calm lo-fi"],
   hype: ["energetic electronic beat", "hip hop beat", "trap beat", "edm upbeat", "electronic dance", "phonk", "dubstep"],
   cinematic: ["epic cinematic orchestral", "cinematic trailer", "epic orchestra", "dramatic score", "heroic soundtrack", "cinematic ambient"],
   emotional: ["emotional piano ambient", "sad piano", "calm acoustic", "lofi chill", "ambient soft", "emotional strings"],

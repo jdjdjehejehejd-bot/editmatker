@@ -39,7 +39,7 @@ const WHIP_SECONDS = 0.14;
 const easeInOut = (p: number) => (p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2);
 
 const GRADE_FILTER: Record<Grade, string> = {
-  natural: "contrast(1.05) saturate(1.05)",
+  natural: "contrast(1) saturate(1)",
   warm: "sepia(0.22) saturate(1.3) contrast(1.08) brightness(1.03)",
   cool: "saturate(0.85) hue-rotate(-12deg) contrast(1.12) brightness(0.98)",
   mono: "grayscale(1) contrast(1.35) brightness(1.02)",
@@ -143,7 +143,8 @@ export async function renderEdit(options: RenderOptions): Promise<{ blob: Blob; 
   const frameFilter = `${GRADE_FILTER[style.grade]}${look.exposure !== 1 ? ` brightness(${look.exposure})` : ""}${look.contrast !== 1 ? ` contrast(${look.contrast})` : ""}${look.saturation !== 1 ? ` saturate(${look.saturation})` : ""}`;
   const vignette = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
   vignette.addColorStop(0, "rgba(0,0,0,0)");
-  vignette.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, 0.55 * look.vignette).toFixed(3)})`);
+  // 원본 느낌을 유지하도록 비네팅은 기본으로 끄고, 요청한 경우에도 약하게 적용합니다.
+  vignette.addColorStop(1, `rgba(0,0,0,${Math.min(0.45, 0.18 * look.vignette).toFixed(3)})`);
   // 빛 번짐: 지금 화면을 아주 작게 줄였다가 늘려 흐린 빛을 만들고 밝은 부분만 살짝 더합니다(screen).
   const glowCanvas = look.glow > 0 ? document.createElement("canvas") : null;
   if (glowCanvas) {
@@ -258,7 +259,7 @@ export async function renderEdit(options: RenderOptions): Promise<{ blob: Blob; 
     const p = Math.min(1, Math.max(0, local / seg.duration));
     const eased = easeInOut(p);
     const beatPhase = (((now - plan.beatOffset) / beat) % 1 + 1) % 1;
-    let zoom = seg.zoom === "in" ? 1 + 0.12 * eased : seg.zoom === "out" ? 1.12 - 0.12 * eased : 1.02;
+    let zoom = seg.zoom === "in" ? 1 + 0.12 * eased : seg.zoom === "out" ? 1.12 - 0.12 * eased : 1;
     // 줌 펀치: 컷 순간 살짝 확대됐다가 빠르게 제자리로
     if (seg.transition === "punch" && local < PUNCH_SECONDS) zoom *= 1 + 0.14 * (1 - local / PUNCH_SECONDS) ** 2;
     // 결정적 순간(공격이 들어감·슛): 그 찰나에 살짝 당겼다 풀어 타격감을 줍니다.

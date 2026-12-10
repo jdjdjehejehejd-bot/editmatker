@@ -142,6 +142,7 @@ function fillSection(pattern: number[], totalBeats: number): number[] {
 export function pickTransition(style: EditStyle, section: Section, dropIndex: number): Segment["transition"] {
   // 전환을 직접 골랐으면 모든 컷에 그 전환을 씁니다.
   if (style.transition) return style.transition;
+  if (style.mood === "natural") return "cut";
   if (style.mood === "emotional") return "fade";
   if (style.mood === "cinematic") return section === "drop" ? (dropIndex % 3 === 2 ? "whip" : "cut") : "fade";
   if (section !== "drop") return "cut";

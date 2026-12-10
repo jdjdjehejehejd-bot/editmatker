@@ -2,7 +2,7 @@
 
 import { hasSexualWords, isNsfwRequested } from "./moderation";
 
-export type Mood = "hype" | "cinematic" | "emotional" | "retro";
+export type Mood = "natural" | "hype" | "cinematic" | "emotional" | "retro";
 export type Grade = "natural" | "warm" | "cool" | "mono" | "vivid" | "teal-orange";
 export type Effect = "flash" | "shake" | "zoom" | "glitch" | "slowmo" | "grain" | "letterbox" | "pulse" | "velocity";
 
@@ -49,7 +49,7 @@ export function countKeywordHits(text: string, keywords: string[]): number {
 }
 
 /** 키워드로 쓰지 않을 일반적인 말 */
-const KEYWORD_STOP = /^(?:장면|위주|위주로|영상|영상들|느낌|분위기|스타일|편집|에딧|하게|있게|같이|처럼|그리고|많이|조금|정도|모음|부분|순간|때|것|거|중심|중심으로|edit|video|scene|scenes|style|mood)$/i;
+const KEYWORD_STOP = /^(?:장면|위주|위주로|영상|영상들|느낌|분위기|스타일|편집|에딧|하게|있게|같이|처럼|그리고|많이|조금|정도|모음|부분|순간|때|것|거|중심|중심으로|컷|템포|비트|속도|빠른|빠르게|느린|느리게|cut|cuts|fast|slow|quick|rapid|beat|beats|tempo|edit|video|scene|scenes|style|mood)$/i;
 /** 낱말 끝의 조사 */
 const PARTICLE = /(?:으로|에서|이랑|하고|까지|부터|처럼|같이|위주로|위주|으로|로|은|는|이|가|을|를|에|의|와|과|도|만|랑)$/;
 
@@ -60,11 +60,12 @@ export interface Look {
   saturation: number;
   /** 0~1 빛 번짐(몽환적) */
   glow: number;
-  /** 가장자리 어둡게 세기 (1 = 기본) */
+  /** 가장자리 어둡게 세기 (0 = 끔, 1 이상 = 요청한 화면 느낌) */
   vignette: number;
 }
 
-export const NEUTRAL_LOOK: Look = { exposure: 1, contrast: 1, saturation: 1, glow: 0, vignette: 1 };
+/** 기본 보정은 원본 그대로이며, 가장자리 어둡게는 따로 요청했을 때만 적용합니다. */
+export const NEUTRAL_LOOK: Look = { exposure: 1, contrast: 1, saturation: 1, glow: 0, vignette: 0 };
 
 /** 특징 문장의 "느낌" 낱말 → 화면 보정 */
 const LOOK_RULES: { re: RegExp; apply: (look: Look) => void }[] = [
@@ -158,7 +159,7 @@ export interface StyleOverrides {
   transition?: TransitionStyle;
 }
 
-export const MOOD_LABEL: Record<Mood, string> = { hype: "하이프", cinematic: "시네마틱", emotional: "감성", retro: "레트로" };
+export const MOOD_LABEL: Record<Mood, string> = { natural: "자연스럽게", hype: "하이프", cinematic: "시네마틱", emotional: "감성", retro: "레트로" };
 export const PACE_LABEL: Record<Pace, string> = { slow: "느리게", normal: "보통", fast: "빠르게" };
 export const TRANSITION_LABEL: Record<TransitionStyle, string> = { cut: "바로 컷", fade: "크로스페이드", whip: "휩", punch: "줌 펀치" };
 
@@ -217,6 +218,7 @@ export type MusicStyle = "auto" | Mood;
 
 export const MUSIC_STYLE_LABEL: Record<MusicStyle, string> = {
   auto: "자동 (분위기 따라)",
+  natural: "자연스러운 · 미니멀",
   hype: "하이프 · 트랩",
   cinematic: "시네마틱 · 웅장",
   emotional: "감성 · 피아노",
@@ -228,17 +230,19 @@ export function defaultBpm(mood: Mood): number {
   return MOOD_PRESETS[mood].bpm;
 }
 
+// 컷 속도와 BPM은 따로 읽으므로, 빠르다·느리다만으로 과한 분위기를 고르지 않습니다.
 const MOOD_KEYWORDS: Record<Mood, RegExp> = {
-  hype: /빠른|빠르게|에너지|신나|신난|강렬|하이프|격렬|폭발|힙합|펑크|파워|박진감|열정|미친|멋있|멋지|간지|쩌는|짜릿|화끈|역동|다이나믹|타격감|임팩트|하드|헤비|광란|분노|전투|싸움|파이팅|승리|스피디|드리프트|텐션|흥분|hype|fast|energ|phonk|trap|intense|aggressive|hard|dynamic|hyper|insane|crazy|edm|dubstep|drill|banger/i,
+  hype: /에너지|신나|신난|강렬|하이프|격렬|폭발|힙합|펑크|파워|박진감|열정|미친|멋있|멋지|간지|쩌는|짜릿|화끈|역동|다이나믹|타격감|임팩트|하드|헤비|광란|분노|전투|싸움|파이팅|승리|스피디|드리프트|텐션|흥분|hype|energ|phonk|trap|intense|aggressive|hard|dynamic|hyper|insane|crazy|edm|dubstep|drill|banger/i,
   cinematic: /시네마|영화|웅장|장엄|에픽|서사|비장|전설|트레일러|압도|긴장|긴박|소름|위엄|영웅|장대|드라마틱|오케스트라|명장면|대서사|cinema|epic|movie|trailer|legend|dramatic|orchestral|heroic|tense|majestic|grand/i,
-  emotional: /잔잔|감성|감동|느린|차분|몽환|그리움|그리운|슬픈|추억|로파이|여운|따뜻한 감|부드럽|아련|애틋|힐링|평화|여유|고요|낭만|사랑|청춘|눈물|감미|피아노|어쿠스틱|calm|chill|lofi|lo-fi|sad|emotional|soft|dreamy|slow|piano|acoustic|healing|peaceful|romantic|nostalgic|gentle|mellow/i,
+  emotional: /잔잔|감성|감동|차분|몽환|그리움|그리운|슬픈|추억|로파이|여운|따뜻한 감|부드럽|아련|애틋|힐링|평화|여유|고요|낭만|사랑|청춘|눈물|감미|피아노|어쿠스틱|calm|chill|lofi|lo-fi|sad|emotional|soft|dreamy|piano|acoustic|healing|peaceful|romantic|nostalgic|gentle|mellow/i,
   retro: /레트로|빈티지|옛날|복고|vhs|80년대|90년대|필름|아날로그|8비트|픽셀|오락실|시티팝|디스코|캠코더|y2k|retro|vintage|synthwave|old|city ?pop|disco|camcorder|8-?bit/i,
+  natural: /자연스럽|깔끔|담백|절제|심플|미니멀|과하지 ?않|clean|minimal|simple|subtle|natural|restrained/i,
 };
 
 /** 컷 속도: "빠른 컷", "천천히" 같은 말 */
 const PACE_KEYWORDS: [Pace, RegExp][] = [
-  ["fast", /빠른 ?컷|빠르게 ?(?:편집|자르|넘기|컷)|컷 ?빠르|속도감|정신없|쉴 ?틈|휙휙|숨 ?가쁘|fast ?cuts?|quick ?cuts?|rapid/i],
-  ["slow", /천천히|느린 ?컷|느리게 ?(?:편집|넘기|컷)|길게|여유롭|롱테이크|롱 ?컷|slow ?cuts?|long ?takes?/i],
+  ["fast", /빠른|빠르게 ?(?:편집|자르|넘기|컷)|컷 ?빠르|속도감|정신없|쉴 ?틈|휙휙|숨 ?가쁘|fast ?cuts?|quick ?cuts?|rapid|\bfast\b|\bquick\b/i],
+  ["slow", /천천히|느린|느리게 ?(?:편집|넘기|컷)|길게|여유롭|롱테이크|롱 ?컷|slow ?cuts?|long ?takes?|\bslow\b/i],
 ];
 
 /** 전환: "페이드", "휩" 같은 말 */
@@ -256,6 +260,14 @@ function negated(text: string, re: RegExp): boolean {
 }
 
 const MOOD_PRESETS: Record<Mood, Omit<EditStyle, "mood" | "grade" | "effects" | "searchHints"> & { grade: Grade; effects: Effect[] }> = {
+  natural: {
+    bpm: 110,
+    grade: "natural",
+    effects: [],
+    cutBeats: { intro: [4, 4], drop: [4, 4, 4, 4], outro: [4] },
+    weights: { motion: 0.55, audio: 0.45, color: 0.45, stability: 0.4 },
+    label: "자연스럽게 · 깔끔한 컷",
+  },
   hype: {
     bpm: 140,
     grade: "vivid",
@@ -369,7 +381,7 @@ export function parseStyle(features: string, options: { mood?: Mood } = {}): Edi
   const best = scores.reduce((a, b) => (b.hits > a.hits ? b : a));
   // 분위기를 직접 골랐으면 그 분위기의 기본값(템포·컷 리듬·효과)을 씁니다.
   // 성적 묘사만 적었으면 빠른 비트보다 느리고 부드러운 결을 기본으로 잡습니다.
-  const mood: Mood = options.mood ?? (best.hits > 0 ? best.mood : sensual ? "emotional" : "hype");
+  const mood: Mood = options.mood ?? (best.hits > 0 ? best.mood : sensual ? "emotional" : "natural");
   const preset = MOOD_PRESETS[mood];
 
   const matched = new Set<string>();
@@ -382,6 +394,7 @@ export function parseStyle(features: string, options: { mood?: Mood } = {}): Edi
   const gradeHit = GRADE_KEYWORDS.find(([, re]) => note(re))?.[0];
   let grade = gradeHit ?? preset.grade;
   const effects = new Set<Effect>(preset.effects);
+  const explicitEffects = new Set<Effect>();
   for (const [effect, re] of EFFECT_KEYWORDS) {
     const hit = re.exec(text)?.[0]?.trim();
     if (!hit) continue;
@@ -391,6 +404,7 @@ export function parseStyle(features: string, options: { mood?: Mood } = {}): Edi
       matched.add(`${EFFECT_LABEL[effect]} 빼기`);
     } else {
       effects.add(effect);
+      explicitEffects.add(effect);
       matched.add(hit);
     }
   }
@@ -416,17 +430,16 @@ export function parseStyle(features: string, options: { mood?: Mood } = {}): Edi
   // 분위기가 이미 그 속도(하이프는 빠름, 감성은 느림)면 한 번 더 바꾸지 않습니다.
   const scenePace = scene.intensity === "intense" && mood !== "hype" ? "fast" : scene.intensity === "calm" && mood !== "emotional" ? "slow" : undefined;
   const pace = PACE_KEYWORDS.find(([, re]) => note(re))?.[0] ?? scenePace;
-  const transition = TRANSITION_KEYWORDS.find(([, re]) => note(re))?.[0] ?? (sensual ? "fade" : undefined);
+  const minimal = /효과 ?없|깔끔|담백|절제|심플|미니멀|clean|minimal|simple|subtle/i.test(text);
+  const transition = TRANSITION_KEYWORDS.find(([, re]) => note(re))?.[0] ?? (sensual ? "fade" : minimal ? "cut" : undefined);
   const paceFactor = pace ? PACE_FACTOR[pace] : 1;
   const cutBeats =
     paceFactor === 1
       ? preset.cutBeats
       : { intro: scalePattern(preset.cutBeats.intro, paceFactor), drop: scalePattern(preset.cutBeats.drop, paceFactor), outro: scalePattern(preset.cutBeats.outro, paceFactor) };
-  const minimal = /효과 ?없|깔끔|미니멀|clean|minimal/i.test(text);
   if (minimal) {
-    effects.delete("glitch");
-    effects.delete("shake");
-    effects.delete("grain");
+    // 분위기 프리셋의 장식 효과는 정리하되, 사용자가 분명히 요청한 효과는 남깁니다.
+    for (const effect of effects) if (!explicitEffects.has(effect)) effects.delete(effect);
   }
   // 성적 묘사에 어울리는 느린 화면과 천천히 밀어 넣는 줌을 더합니다(빼 달라고 했으면 그대로 둠).
   if (sensual && !minimal) {
@@ -452,7 +465,7 @@ export function parseStyle(features: string, options: { mood?: Mood } = {}): Edi
     if (SENSUAL_WORDS.test(word) || hasSexualWords(word)) continue;
     // 편집 스타일을 말하는 영어 단어(fade, fast cuts, grain 등)는 영상 검색어로 쓰지 않습니다.
     const styleWord = [...Object.values(MOOD_KEYWORDS), ...GRADE_KEYWORDS.map(([, re]) => re), ...EFFECT_KEYWORDS.map(([, re]) => re), ...PACE_KEYWORDS.map(([, re]) => re), ...TRANSITION_KEYWORDS.map(([, re]) => re)].some(re => re.test(word));
-    if (!styleWord && !/^(?:cuts?|edits?|style|no|without|beats?|tempo|transitions?|effects?|feel|vibe|mood)$/i.test(word) && searchHints.length < 4) searchHints.push(word.toLowerCase());
+    if (!styleWord && !/^(?:cuts?|edits?|style|no|without|beats?|tempo|transitions?|effects?|feel|vibe|mood|fast|quick|rapid|slow|long)$/i.test(word) && searchHints.length < 4) searchHints.push(word.toLowerCase());
   }
   // NSFW 표시가 있으면 성적 묘사도 "특징에서 읽은 말"에 넣습니다(편집 스타일 자동 칸에 그대로 보입니다).
   if (nsfw) {

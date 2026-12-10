@@ -49,7 +49,9 @@ describe("프리셋", () => {
 describe("배경음악 스타일", () => {
   it("프리셋에 저장되고, 예전 프리셋은 자동으로 읽는다", () => {
     const [preset] = upsertPreset([], "A", { ...settings, musicStyle: "retro" }, 1);
+    const [natural] = upsertPreset([], "자연스럽게", { ...settings, musicStyle: "natural" }, 2);
     expect(preset.musicStyle).toBe("retro");
+    expect(natural.musicStyle).toBe("natural");
     expect(sanitizePreset({ name: "old", topic: "고양이" })?.musicStyle).toBe("auto");
     expect(sanitizePreset({ name: "x", topic: "고양이", musicStyle: "jazz" })?.musicStyle).toBe("auto");
     expect(matchesPreset(preset, { ...settings, musicStyle: "hype" })).toBe(false);

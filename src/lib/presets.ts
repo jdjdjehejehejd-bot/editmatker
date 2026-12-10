@@ -36,7 +36,7 @@ const STORAGE_KEY = "editmatker.presets.v1";
 export const MAX_PRESETS = 30;
 const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1"];
 const SECONDS = [15, 30, 45, 60];
-const MUSIC_STYLES: MusicStyle[] = ["auto", "hype", "cinematic", "emotional", "retro"];
+const MUSIC_STYLES: MusicStyle[] = ["auto", "natural", "hype", "cinematic", "emotional", "retro"];
 
 const base = { seconds: 30, aspect: "9:16" as Aspect, sourceCount: 4, licenseMode: "any" as LicenseMode, builtin: true };
 export const BUILTIN_PRESETS: Preset[] = [

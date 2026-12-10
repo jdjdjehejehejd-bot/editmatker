@@ -2,10 +2,21 @@ import { describe, expect, it } from "vitest";
 import { applyOverrides, parseStyle, sanitizeOverrides } from "./style";
 
 describe("parseStyle", () => {
-  it("기본값은 하이프 스타일", () => {
+  it("특징이 없으면 자연스러운 기본 편집을 사용한다", () => {
     const style = parseStyle("");
-    expect(style.mood).toBe("hype");
-    expect(style.bpm).toBe(140);
+    expect(style.mood).toBe("natural");
+    expect(style.bpm).toBe(110);
+    expect(style.grade).toBe("natural");
+    expect(style.effects.size).toBe(0);
+    expect(style.look).toBeUndefined();
+    expect(style.label).toContain("깔끔한 컷");
+    expect(parseStyle("자연스럽게").mood).toBe("natural");
+  });
+
+  it("깔끔한 요청은 자동 효과를 끄고, 직접 요청한 효과만 남긴다", () => {
+    expect(parseStyle("hype, 깔끔하게").effects.size).toBe(0);
+    expect(parseStyle("hype, 깔끔하게").transition).toBe("cut");
+    expect([...parseStyle("hype, 깔끔하게 줌").effects]).toEqual(["zoom"]);
   });
 
   it("한국어 특징에서 무드·색감·효과·검색 힌트를 읽는다", () => {
@@ -35,6 +46,7 @@ describe("배경음악 템포", () => {
   it("장르별 기본 템포와 직접 적은 템포를 구분한다", async () => {
     const { defaultBpm } = await import("./style");
     expect(defaultBpm("hype")).toBe(140);
+    expect(defaultBpm("natural")).toBe(110);
     expect(defaultBpm("emotional")).toBe(80);
     expect(parseStyle("감성 95bpm").bpmExplicit).toBe(true);
     expect(parseStyle("감성").bpmExplicit).toBe(false);
@@ -52,9 +64,8 @@ describe("applyOverrides", () => {
 
   it("효과를 켜고 끔", () => {
     const base = parseStyle("");
-    const first = [...base.effects][0];
-    const style = applyOverrides(base, { effects: { [first]: false, letterbox: true } });
-    expect(style.effects.has(first)).toBe(false);
+    const style = applyOverrides(base, { effects: { flash: true, letterbox: true } });
+    expect(style.effects.has("flash")).toBe(true);
     expect(style.effects.has("letterbox")).toBe(true);
   });
 
@@ -87,6 +98,12 @@ describe("특징 문장에서 편집 스타일 읽기", () => {
     expect(fast.pace).toBe("fast");
     const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
     expect(sum(fast.cutBeats.drop)).toBeLessThan(sum(parseStyle("").cutBeats.drop));
+    expect(parseStyle("빠른 컷").mood).toBe("natural");
+    expect(parseStyle("빠른 컷").effects.size).toBe(0);
+    expect(parseStyle("빠른 컷").pace).toBe("fast");
+    expect(parseStyle("느린 컷").mood).toBe("natural");
+    expect(parseStyle("느린 컷").effects.size).toBe(0);
+    expect(parseStyle("느린 컷").pace).toBe("slow");
     expect(parseStyle("천천히 롱테이크로").pace).toBe("slow");
     expect(parseStyle("페이드로 부드럽게 넘어가게").transition).toBe("fade");
     expect(parseStyle("휩 전환").transition).toBe("whip");
@@ -100,7 +117,10 @@ describe("특징 문장에서 편집 스타일 읽기", () => {
   });
 
   it("빠른/느린 템포와 읽은 말 목록", () => {
-    expect(parseStyle("빠른 비트").bpm).toBe(parseStyle("").bpm + 15);
+    expect(parseStyle("빠른 비트").mood).toBe("natural");
+    expect(parseStyle("빠른 비트").bpm).toBe(125);
+    expect(parseStyle("느린 비트").mood).toBe("natural");
+    expect(parseStyle("느린 비트").bpm).toBe(95);
     const style = parseStyle("웅장하게, 흑백, 120bpm");
     expect(style.bpm).toBe(120);
     expect(style.matched).toEqual(expect.arrayContaining(["웅장", "흑백", "120bpm"]));
@@ -142,7 +162,7 @@ describe("특징 문장의 장면 분위기", () => {
 describe("특징 문장의 화면 느낌과 흐름", () => {
   it("느낌 낱말을 화면 보정으로", () => {
     expect(parseStyle("어둡고 무거운 분위기").look).toMatchObject({ exposure: 0.86, vignette: 1.5 });
-    expect(parseStyle("밝고 청량하게").look).toMatchObject({ exposure: 1.08, vignette: 0.6 });
+    expect(parseStyle("밝고 청량하게").look).toMatchObject({ exposure: 1.08, vignette: 0 });
     expect(parseStyle("몽환적이고 꿈 같은").look?.glow).toBe(1);
     expect(parseStyle("물 빠진 색, 부드럽게").look).toMatchObject({ saturation: 0.75, contrast: 0.9 });
     expect(parseStyle("웅장하게").look).toBeUndefined();
@@ -162,6 +182,7 @@ describe("특징 문장의 키워드", () => {
     expect(contentKeywords("손흥민 골 장면 위주로, 웅장하게")).toEqual(["손흥민", "골"]);
     expect(contentKeywords("무대에서 춤추는 장면, 흑백, 슬로모션 없이")).toEqual(expect.arrayContaining(["무대", "춤추"]));
     expect(contentKeywords("웅장하고 시네마틱하게")).toEqual([]);
+    expect(contentKeywords("빠른 컷, 느린 템포")).toEqual([]);
   });
 
   it("제목에 키워드가 나오는지 (한 글자는 낱말일 때만)", async () => {
@@ -209,7 +230,7 @@ describe("NSFW 성적 낱말 확장", () => {
   it("NSFW 표시가 없으면 에로틱·섹슈얼도 아무 효과가 없다", () => {
     for (const text of ["에로틱", "섹슈얼한 분위기", "erotic"]) {
       const style = parseStyle(text);
-      expect(style.mood, text).toBe("hype");
+      expect(style.mood, text).toBe("natural");
       expect(style.transition, text).toBeUndefined();
       expect(style.effects.has("slowmo"), text).toBe(false);
       expect(style.searchHints, text).toEqual([]);
@@ -266,21 +287,21 @@ describe("NSFW 묘사를 편집 스타일 값에도 반영", () => {
   });
 
   it("직접 적은 분위기·색감이 성적 묘사보다 먼저다", () => {
-    const style = parseStyle("nsfw 섹시, 빠른 비트, 흑백");
+    const style = parseStyle("nsfw 섹시, 하이프, 흑백");
     expect(style.mood).toBe("hype");
     expect(style.grade).toBe("mono");
   });
 
   it("빼 달라고 한 효과는 성적 묘사로도 넣지 않는다", () => {
-    // 하이프(빠른 비트)에 성적 묘사를 더하면 느린 화면이 붙지만, 빼 달라고 했으면 붙이지 않습니다.
-    expect(parseStyle("nsfw 섹시, 빠른 비트, 슬로모션 없이").effects.has("slowmo")).toBe(false);
-    expect(parseStyle("nsfw 섹시, 빠른 비트, 효과 없이").effects.has("slowmo")).toBe(false);
+    // 하이프에 성적 묘사를 더하면 느린 화면이 붙지만, 빼 달라고 했으면 붙이지 않습니다.
+    expect(parseStyle("nsfw 섹시, 하이프, 슬로모션 없이").effects.has("slowmo")).toBe(false);
+    expect(parseStyle("nsfw 섹시, 하이프, 효과 없이").effects.has("slowmo")).toBe(false);
   });
 
   it("NSFW 표시가 없으면 편집 스타일 값은 예전 그대로다", () => {
     const style = parseStyle("섹시한 비키니");
-    expect(style.mood).toBe("hype");
-    expect(style.grade).toBe("vivid");
+    expect(style.mood).toBe("natural");
+    expect(style.grade).toBe("natural");
     expect(style.effects.has("slowmo")).toBe(false);
     expect(style.transition).toBeUndefined();
     expect(style.look).toBeUndefined();

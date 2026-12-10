@@ -27,6 +27,7 @@ export type StepId = "topic" | "search" | "learn" | "download" | "analyze" | "pl
 
 /** 찾을 대상이 하나도 없을 때 분위기에 어울리는 영상 검색어 */
 const MOOD_FOOTAGE: Record<Mood, { term: string; label: string }> = {
+  natural: { term: "nature landscape", label: "자연 풍경" },
   hype: { term: "extreme sports", label: "익스트림 스포츠" },
   cinematic: { term: "landscape", label: "풍경" },
   emotional: { term: "sunset", label: "노을" },

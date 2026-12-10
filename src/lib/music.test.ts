@@ -36,6 +36,11 @@ describe("자동 작곡이 매번 다르게", () => {
 
   it("씨앗이 없으면 예전 곡 그대로", async () => {
     const { pickVariation, variedProgression } = await import("./music");
+    const natural = pickVariation("natural", 0.5);
+    expect(natural.kick).toContain(0);
+    expect(natural.hats.length).toBeLessThanOrEqual(4);
+    expect(natural.arp.length).toBeLessThanOrEqual(4);
+    expect(variedProgression("natural", natural)).toHaveLength(4);
     const plain = pickVariation("cinematic");
     expect(plain).toMatchObject({ transpose: 0, rotate: 0, swap: false, motif: [] });
     expect(variedProgression("cinematic", plain)[0]).toEqual({ bass: 33, chord: [57, 60, 64] });

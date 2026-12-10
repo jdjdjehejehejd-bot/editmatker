@@ -7,6 +7,12 @@ const midiToHz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
 
 // 마디마다 하나의 화음 (A 단조 계열)
 const PROGRESSIONS: Record<Mood, { bass: number; chord: number[] }[]> = {
+  natural: [
+    { bass: 36, chord: [60, 64, 67] },
+    { bass: 33, chord: [57, 60, 64] },
+    { bass: 29, chord: [53, 57, 60] },
+    { bass: 31, chord: [55, 59, 62] },
+  ],
   hype: [
     { bass: 33, chord: [57, 60, 64] },
     { bass: 33, chord: [57, 60, 64] },
@@ -44,6 +50,7 @@ interface Pattern {
 }
 
 const PATTERNS: Record<Mood, Pattern> = {
+  natural: { kick: [0, 8], snare: [4, 12], hats: [2, 6, 10, 14], bass: [0, 8], arp: [0, 4, 8, 12] },
   hype: { kick: [0, 7, 10], snare: [8], hats: [0, 2, 4, 6, 8, 10, 12, 14], bass: [0, 7, 10], arp: [] },
   cinematic: { kick: [0, 8], snare: [8], hats: [], bass: [0], arp: [0, 2, 4, 6, 8, 10, 12, 14] },
   emotional: { kick: [0, 10], snare: [8], hats: [2, 6, 10, 14], bass: [0, 8], arp: [0, 2, 4, 6, 8, 10, 12, 14] },
@@ -78,6 +85,7 @@ export interface Variation {
 }
 
 const KICK_VARIANTS: Record<Mood, number[][]> = {
+  natural: [[0, 8], [0, 8, 12], [0, 6, 8]],
   hype: [[0, 7, 10], [0, 6, 10], [0, 3, 10], [0, 7, 9, 14]],
   cinematic: [[0, 8], [0, 10], [0, 6, 8]],
   emotional: [[0, 10], [0, 8], [0, 6]],
@@ -107,10 +115,10 @@ export function pickVariation(mood: Mood, seed?: number): Variation {
     rotate: Math.floor(random() * 4),
     swap: random() < 0.4,
     kick: pick(KICK_VARIANTS[mood]),
-    // 하이햇이 없는 분위기(시네마틱)는 없는 채로, 있는 분위기만 무늬를 바꿉니다.
-    hats: base.hats.length ? pick(HAT_VARIANTS) : [],
-    arp: base.arp.length ? pick(ARP_VARIANTS) : [],
-    motif: Array.from({ length: 8 }, () => (random() < 0.3 ? -1 : Math.floor(random() * 3))),
+    // 자연스러운 기본은 성긴 리듬으로 유지하고, 다른 분위기만 더 바쁜 변주를 씁니다.
+    hats: mood === "natural" ? pick([[2, 6, 10, 14], [4, 12]]) : base.hats.length ? pick(HAT_VARIANTS) : [],
+    arp: mood === "natural" ? pick([[0, 8], [0, 4, 8, 12]]) : base.arp.length ? pick(ARP_VARIANTS) : [],
+    motif: Array.from({ length: 8 }, () => (random() < (mood === "natural" ? 0.58 : 0.3) ? -1 : Math.floor(random() * 3))),
   };
 }
 
@@ -178,17 +186,17 @@ export async function synthesizeMusic(options: MusicOptions): Promise<AudioBuffe
 
   const kick = (t: number, gain = 1) => {
     const osc = ctx.createOscillator();
-    osc.frequency.setValueAtTime(mood === "cinematic" ? 110 : 150, t);
+    osc.frequency.setValueAtTime(mood === "cinematic" ? 110 : mood === "natural" ? 125 : 150, t);
     osc.frequency.exponentialRampToValueAtTime(42, t + 0.14);
     const g = ctx.createGain();
-    env(g.gain, t, gain, 0.003, mood === "cinematic" ? 0.7 : 0.38);
+    env(g.gain, t, gain, 0.003, mood === "cinematic" ? 0.7 : mood === "natural" ? 0.3 : 0.38);
     osc.connect(g).connect(master);
     osc.start(t);
     osc.stop(t + 0.8);
   };
 
   const snare = (t: number, gain = 0.5) => {
-    noiseHit(t, gain, mood === "emotional" ? 0.08 : 0.18, "highpass", 1400);
+    noiseHit(t, gain, mood === "emotional" ? 0.08 : mood === "natural" ? 0.1 : 0.18, "highpass", 1400);
     const osc = ctx.createOscillator();
     osc.type = "triangle";
     osc.frequency.setValueAtTime(220, t);
@@ -223,7 +231,7 @@ export async function synthesizeMusic(options: MusicOptions): Promise<AudioBuffe
   const pad = (t: number, notes: number[], length: number, gain: number) => {
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
-    filter.frequency.value = mood === "retro" ? 2200 : 1400;
+    filter.frequency.value = mood === "retro" ? 2200 : mood === "natural" ? 1100 : 1400;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
     g.gain.linearRampToValueAtTime(gain, t + Math.min(0.4, length / 3));
@@ -231,9 +239,9 @@ export async function synthesizeMusic(options: MusicOptions): Promise<AudioBuffe
     g.gain.linearRampToValueAtTime(0.0001, t + length);
     filter.connect(g).connect(master);
     for (const note of notes) {
-      for (const d of [-9, 9]) {
+      for (const d of mood === "natural" ? [-3, 3] : [-9, 9]) {
         const osc = ctx.createOscillator();
-        osc.type = "sawtooth";
+        osc.type = mood === "natural" ? "triangle" : "sawtooth";
         osc.frequency.value = midiToHz(note);
         osc.detune.value = d;
         osc.connect(filter);
@@ -280,44 +288,48 @@ export async function synthesizeMusic(options: MusicOptions): Promise<AudioBuffe
       if (t >= musicEnd) break;
       const lastIntroBar = section === "intro" && barStart + barLength >= options.dropAt - 1e-3;
       if (section === "drop") {
-        if (pattern.kick.includes(s)) kick(t);
-        if (pattern.snare.includes(s)) snare(t);
-        if (pattern.hats.includes(s)) noiseHit(t, s % 4 === 2 ? 0.16 : 0.1, 0.04, "highpass", 8000);
+        if (pattern.kick.includes(s)) kick(t, mood === "natural" ? 0.7 : 1);
+        if (pattern.snare.includes(s)) snare(t, mood === "natural" ? 0.3 : 0.5);
+        if (pattern.hats.includes(s)) noiseHit(t, mood === "natural" ? 0.045 : s % 4 === 2 ? 0.16 : 0.1, 0.04, "highpass", 8000);
         // 하이프: 네 마디마다 하이햇 롤
         if (mood === "hype" && bar % 4 === 3 && s >= 12) noiseHit(t + step / 2, 0.1, 0.03, "highpass", 8000);
         if (pattern.bass.includes(s)) {
           const octave = mood === "retro" && s % 4 === 2 ? 12 : 0;
           const bassLength = mood === "hype" ? step * 3 : mood === "retro" ? step * 0.9 : step * 7;
-          tone(t, midiToHz(chord.bass + 12 + octave), bassLength, mood === "hype" ? 0.5 : 0.28, mood === "hype" ? "sine" : "sawtooth", mood === "hype" ? 900 : 500);
+          const bassGain = mood === "hype" ? 0.5 : mood === "natural" ? 0.16 : 0.28;
+          const bassType = mood === "hype" || mood === "natural" ? "sine" : "sawtooth";
+          tone(t, midiToHz(chord.bass + 12 + octave), bassLength, bassGain, bassType, mood === "hype" ? 900 : 500);
         }
         if (pattern.arp.includes(s)) {
-          const note = chord.chord[(s / 2) % chord.chord.length | 0] + (mood === "emotional" ? 12 : 0);
-          tone(t, midiToHz(note), step * 1.8, mood === "emotional" ? 0.09 : 0.06, mood === "emotional" ? "triangle" : "square", 3000, 6);
+          const note = chord.chord[(s / 2) % chord.chord.length | 0] + (mood === "emotional" || mood === "natural" ? 12 : 0);
+          tone(t, midiToHz(note), step * 1.8, mood === "emotional" ? 0.09 : mood === "natural" ? 0.04 : 0.06, mood === "emotional" || mood === "natural" ? "triangle" : "square", 3000, 6);
         }
         if (mood === "cinematic" && [3, 6, 11, 14].includes(s)) kick(t, 0.35);
         // 곡마다 다른 짧은 멜로디(마디마다 되풀이, 8분음표 8개 — 화음이 바뀌면 음도 따라 바뀜)
         if (variation.motif.length && s % 2 === 0) {
           const index = variation.motif[s / 2];
-          if (index >= 0) tone(t, midiToHz(chord.chord[index] + 12), step * 1.6, mood === "emotional" ? 0.06 : 0.045, mood === "retro" ? "square" : "triangle", 2800, 6);
+          if (index >= 0) tone(t, midiToHz(chord.chord[index] + 12), step * 1.6, mood === "emotional" ? 0.06 : mood === "natural" ? 0.025 : 0.045, mood === "retro" ? "square" : "triangle", 2800, 6);
         }
       } else if (section === "intro") {
         // 인트로: 화음과 가벼운 리듬만
-        if (mood === "emotional" && pattern.arp.includes(s)) tone(t, midiToHz(chord.chord[(s / 2) % 3 | 0] + 12), step * 2, 0.07, "triangle", 2500);
-        if (mood !== "emotional" && s % 4 === 0 && bar > 0) noiseHit(t, 0.05, 0.03, "highpass", 9000);
-        if (lastIntroBar && mood !== "emotional" && s >= 8) snare(t, 0.12 + (s - 8) * 0.04);
+        if ((mood === "emotional" || mood === "natural") && pattern.arp.includes(s)) tone(t, midiToHz(chord.chord[(s / 2) % 3 | 0] + 12), step * 2, mood === "natural" ? 0.035 : 0.07, "triangle", 2500);
+        if (mood !== "emotional" && mood !== "natural" && s % 4 === 0 && bar > 0) noiseHit(t, 0.05, 0.03, "highpass", 9000);
+        if (lastIntroBar && mood !== "emotional" && mood !== "natural" && s >= 8) snare(t, 0.12 + (s - 8) * 0.04);
       } else if (s === 0) {
         tone(t, midiToHz(chord.bass + 12), barLength, 0.25, "sine", 400);
       }
     }
   }
 
-  // 드롭 직전 라이저와 드롭 순간의 임팩트
-  if (options.dropAt > barLength / 2) riser(Math.max(0, options.dropAt - barLength), options.dropAt);
-  kick(options.dropAt, 1.2);
-  noiseHit(options.dropAt, 0.4, 1.4, "highpass", 3000);
-  if (options.outroAt < musicEnd) {
-    kick(options.outroAt, 1);
-    noiseHit(options.outroAt, 0.3, 2, "highpass", 4000);
+  // 강한 라이저와 임팩트 음은 스타일 무드에만 넣고, 기본 자연스러운 편집은 매끄럽게 이어갑니다.
+  if (mood !== "natural") {
+    if (options.dropAt > barLength / 2) riser(Math.max(0, options.dropAt - barLength), options.dropAt);
+    kick(options.dropAt, 1.2);
+    noiseHit(options.dropAt, 0.4, 1.4, "highpass", 3000);
+    if (options.outroAt < musicEnd) {
+      kick(options.outroAt, 1);
+      noiseHit(options.outroAt, 0.3, 2, "highpass", 4000);
+    }
   }
 
   return ctx.startRendering();

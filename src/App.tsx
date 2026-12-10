@@ -596,6 +596,7 @@ export default function App() {
                 <label className="field">
                   <span className="label">원하는 느낌 <em className="optional">선택</em></span>
                   <textarea ref={featuresRef} className="input" value={features} onChange={e => setFeatures(e.target.value)} rows={2} maxLength={300} placeholder="예: 웅장하게, 빠른 컷" />
+                  <small className="hint">비워 두면 원본 색감과 깔끔한 컷을 사용해요. 하이프·글리치 같은 강한 효과는 스타일에서 요청하거나 직접 켤 때만 더해집니다.</small>
                 </label>
                 <label className="field">
                   <span className="label">영상 찾을 사이트</span>

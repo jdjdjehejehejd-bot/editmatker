@@ -69,8 +69,15 @@ describe("가중 섞기", () => {
 });
 
 describe("자연스러운 전환", () => {
+  it("기본 편집은 깔끔한 컷과 원본 프레임을 유지한다", () => {
+    const plan = buildPlan({ highlights, style: parseStyle(""), totalSeconds: 20 });
+    expect(plan.segments.length).toBeGreaterThan(0);
+    expect(plan.segments.every(segment => segment.transition === "cut" && segment.zoom === "none" && !segment.flash && !segment.shake && !segment.glitch && !segment.velocity)).toBe(true);
+  });
+
   it("무드에 맞는 전환과 벨로시티를 고른다", async () => {
     const { pickTransition } = await import("./plan");
+    expect(pickTransition(parseStyle(""), "drop", 0)).toBe("cut");
     const hype = parseStyle("신나는");
     expect(pickTransition(hype, "drop", 0)).toBe("punch");
     expect(pickTransition(hype, "drop", 3)).toBe("whip");
