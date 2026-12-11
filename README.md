@@ -1,6 +1,6 @@
-# 루나 — 버추얼 유튜버 스튜디오 (Luna VTuber Studio)
-
 **[▶ 루나 스튜디오 미리보기](https://5173-igw8n5tp7m4s8ucybq4r9.e2b.app/)** · **[에딧 에디터(기존 앱)](https://editmatker.vercel.app/)** · **[OBS에 넣기](#obs--화면-캡처로-방송에-올리기)** · **[코드 보기](https://github.com/jdjdjehejehejd-bot/editmatker/tree/arena/941752d6-editmatker)**
+
+# 루나 — 버추얼 유튜버 스튜디오 (Luna VTuber Studio)
 
 > 지금 열려 있는 **미리보기 링크**는 이 작업 세션 동안만 살아 있습니다. 이 브랜치가 `main`에 합쳐져 배포되면 `https://editmatker.vercel.app/` 가 루나 스튜디오가 되고, 기존 에딧 에디터는 `https://editmatker.vercel.app/editor.html` 로 옮겨갑니다.
 
