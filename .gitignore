@@ -106,3 +106,6 @@ temp/
 *.db
 *.sqlite
 *.sqlite3
+
+# 루나 모델 빌드 산출물(esbuild 번들)
+models/luna/stage-bundle.mjs
