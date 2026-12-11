@@ -45,8 +45,21 @@ export function drawHeadBase(ctx) {
   ctx.clip();
   softDot(ctx, 0, 16, 198, 72, "#F7DAE5", 0.5);
   softDot(ctx, 0, 236, 90, 38, PAL.skinDeep, 0.55);
-  softDot(ctx, -134, 96, 60, 50, "#FFEAF2", 0.7);
-  softDot(ctx, 134, 96, 60, 50, "#FFEAF2", 0.7);
+  softDot(ctx, -134, 96, 62, 52, "#FFE9F2", 0.75);
+  softDot(ctx, 134, 96, 62, 52, "#FFE9F2", 0.75);
+  // 볼터치 살짝 (피부 단계)
+  softDot(ctx, -126, 110, 46, 30, "rgba(246,176,196,0.35)", 1);
+  softDot(ctx, 126, 110, 46, 30, "rgba(246,176,196,0.35)", 1);
+  // 턱선 그늘 (얼굴 라인 바로 안쪽)
+  ctx.save();
+  ctx.strokeStyle = "rgba(238,190,205,0.5)";
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.moveTo(-150, 130);
+  ctx.bezierCurveTo(-112, 168, -60, 208, 0, 220);
+  ctx.bezierCurveTo(60, 208, 112, 168, 150, 130);
+  ctx.stroke();
+  ctx.restore();
   softDot(ctx, -178, 54, 40, 92, "#F6D8E4", 0.55);
   softDot(ctx, 178, 54, 40, 92, "#F6D8E4", 0.55);
   ctx.restore();
@@ -1446,7 +1459,19 @@ export function drawBody(ctx) {
     },
     { fill: PAL.black, stroke: PAL.blackLine, lw: 1.9 }
   );
-  shape(ctx, (c) => c.rect(-15, 524, 30, 30), { fill: "#9C90C4", stroke: "#5C5182", lw: 1.7 });
+  // 벨트 버클 (은빛 사각 + 별)
+  shape(ctx, (c) => c.rect(-16, 522, 32, 34), { fill: "#B9ADDC", stroke: "#6B5E96", lw: 1.8 });
+  shape(ctx, (c) => c.rect(-11, 528, 22, 22), { fill: "#2B2639", stroke: "#15111F", lw: 1.2 });
+  ctx.fillStyle = "#DCD3F6";
+  star4(ctx, 0, 539, 8, 0.2, 0.3);
+  ctx.fill();
+  // 벨트 스터드
+  ctx.fillStyle = "#C9BEE8";
+  for (const x of [-96, -70, -44, 44, 70, 96]) {
+    ctx.beginPath();
+    ctx.arc(x, 537, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
   // 체인
   ctx.save();
   ctx.strokeStyle = "rgba(198,188,226,0.9)";
@@ -1524,18 +1549,19 @@ export function drawBody(ctx) {
       c.moveTo(38, 1502);
       c.quadraticCurveTo(68, 1492, 102, 1500);
       c.stroke();
-      // 레이스
+      // 레이스 (X자)
       c.strokeStyle = "#F1ECFA";
-      c.lineWidth = 2.6;
+      c.lineWidth = 2.8;
       for (let i = 0; i < 5; i++) {
-        const y = 1482 + i * 32;
+        const y0 = 1476 + i * 30;
+        const y1 = y0 + 26;
         c.beginPath();
-        c.moveTo(48, y);
-        c.quadraticCurveTo(82, y + 4, 112, y - 4);
+        c.moveTo(44, y0);
+        c.quadraticCurveTo(78, (y0 + y1) / 2 - 4, 112, y1);
         c.stroke();
         c.beginPath();
-        c.moveTo(48, y + 8);
-        c.quadraticCurveTo(82, y - 2, 110, y + 12);
+        c.moveTo(112, y0);
+        c.quadraticCurveTo(78, (y0 + y1) / 2 - 4, 44, y1);
         c.stroke();
       }
       // 스트랩
