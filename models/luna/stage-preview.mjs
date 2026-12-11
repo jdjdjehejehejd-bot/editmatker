@@ -14,7 +14,7 @@ const voice = Number(process.argv[3] || 0);
 const close = process.argv.includes("--close");
 const W = close ? 900 : 900;
 const H = close ? 760 : 1300;
-const zoom = close ? 1.35 : 0.5;
+const zoom = close ? 1.75 : 0.42;
 const canvas = createCanvas(W, H);
 const ctx = canvas.getContext("2d");
 const pose = buildPose(rig, createLiveState(), {
@@ -25,8 +25,8 @@ const pose = buildPose(rig, createLiveState(), {
   motion: motionPose("idle", 0, 1),
   breath: 0.5,
 });
-const headWorldY = -1876 + 66;
-const camY = close ? -(H * 0.49) - headWorldY * zoom + 120 : 0;
+const headWorldY = -2100 + 62;
+const camY = close ? -(H * 0.47) - headWorldY * zoom + 40 : 40;
 drawStage(
   {
     ctx,

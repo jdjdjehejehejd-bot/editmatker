@@ -23,15 +23,15 @@ const ROOT = path.resolve(import.meta.dirname, "../..");
 const OUT = path.join(ROOT, "public/vtuber");
 fs.mkdirSync(OUT, { recursive: true });
 
-const HEAD_CELL = [1024, 1280];
-const HEAD_PIVOT = [512, 560]; // 셀 안에서 머리 원점 위치
+const HEAD_CELL = [1024, 1240];
+const HEAD_PIVOT = [512, 480]; // 셀 안에서 머리 원점 위치
 const headPart = (draw) => ({ cell: HEAD_CELL, pivot: HEAD_PIVOT, draw });
 
 const PARTS = [];
 const add = (id, spec) => PARTS.push({ id, ...spec });
 
-add("backhair", { cell: [760, 1620], pivot: [380, 300], draw: drawBackHair });
-add("body", { cell: [560, 1860], pivot: [280, 120], draw: drawBody });
+add("backhair", { cell: [700, 1900], pivot: [350, 300], draw: drawBackHair });
+add("body", { cell: [520, 1980], pivot: [260, 120], draw: drawBody });
 add("headbase", headPart(drawHeadBase));
 add("blush", { cell: [640, 220], pivot: [320, 90], draw: drawBlush });
 for (const kind of ["open", "half", "closed", "smile", "wink", "wide", "shy"]) {
@@ -102,21 +102,21 @@ const rig = {
   canvas: { width: 900, height: 1300 },
   nodes: [
     N("root", null, null, 0, 0, 0),
-    N("backhair", "root", "backhair", 0, -1910, 10),
-    N("body", "root", "body", 0, -1704, 20),
-    N("head", "root", "headbase", 0, -1876, 40),
-    N("ahoge", "head", "ahoge", 8, -262, 41),
-    N("blush", "head", "blush", 0, 104, 44),
-    N("eyeL", "head", "eyeL_open", -82, 66, 46, { scale: 1.05 }),
-    N("eyeR", "head", "eyeR_open", 82, 66, 46, { scale: 1.05 }),
-    N("browL", "head", "brow", -82, -8, 47),
-    N("browR", "head", "brow", 82, -8, 47, { mirrorX: true }),
-    N("mouth", "head", "mouth_neutral", 0, 158, 48),
+    N("backhair", "root", "backhair", 0, -2190, 10, { scale: 0.86 }),
+    N("body", "root", "body", 0, -1900, 20),
+    N("head", "root", "headbase", 0, -2100, 40, { scale: 0.82 }),
+    N("ahoge", "head", "ahoge", 8, -286, 41),
+    N("blush", "head", "blush", 0, 120, 44),
+    N("eyeL", "head", "eyeL_open", -70, 64, 46, { scale: 0.92 }),
+    N("eyeR", "head", "eyeR_open", 70, 64, 46, { scale: 0.92 }),
+    N("browL", "head", "brow", -72, -18, 47),
+    N("browR", "head", "brow", 72, -18, 47, { mirrorX: true }),
+    N("mouth", "head", "mouth_neutral", 0, 186, 48),
     N("tear", "head", "tear", 0, 0, 49),
     N("fronthair", "head", "fronthairA", 0, 0, 60),
     N("ornaments", "head", "ornaments", 0, 0, 62),
   ],
-  eyeNodeY: 66,
+  eyeNodeY: 62,
   expressions: {
     neutral: { mouth: "mouth_neutral" },
     smile: { mouth: "mouth_smile", eyeL: "eyeL_open", eyeR: "eyeR_open" },

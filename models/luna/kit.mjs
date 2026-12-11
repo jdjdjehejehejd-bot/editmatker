@@ -274,18 +274,33 @@ export function masked(ctx, build, draw) {
   ctx.restore();
 }
 
-/** 흐린 원(볼터치, 그림자) */
+/** 흐린 원(볼터치, 그림자) — 바깥으로 갈수록 투명해지는 부드러운 점 */
 export function softDot(ctx, x, y, rx, ry, color, alpha = 1) {
   ctx.save();
-  const g = ctx.createRadialGradient(x, y, 0, x, y, Math.max(rx, ry));
-  g.addColorStop(0, color);
-  g.addColorStop(0.6, color);
-  g.addColorStop(1, "rgba(255,255,255,0)");
+  // 색을 rgba로 바꿔 '투명'으로 페이드 (흰색으로 페이드하면 사각 박스가 생김)
+  const toRgba = (hex) => {
+    if (hex.startsWith("rgba")) return hex;
+    if (hex.startsWith("rgb(")) return hex.replace("rgb(", "rgba(").replace(")", ",1)");
+    const h = hex.replace("#", "");
+    const n = h.length === 3 ? h.split("").map((c) => c + c).join("") : h;
+    const r = parseInt(n.slice(0, 2), 16);
+    const g = parseInt(n.slice(2, 4), 16);
+    const b = parseInt(n.slice(4, 6), 16);
+    return `rgba(${r},${g},${b},1)`;
+  };
+  const rgba = toRgba(color);
+  const clear = rgba.replace(/,1\)$/, ",0)");
+  const max = Math.max(rx, ry);
   ctx.globalAlpha *= alpha;
+  // 그라데이션은 변환 전 좌표계에서 만들어야 위치가 맞습니다.
+  const g = ctx.createRadialGradient(x, y, 0, x, y, max);
+  g.addColorStop(0, rgba);
+  g.addColorStop(0.55, rgba);
+  g.addColorStop(1, clear);
   ctx.translate(x, y);
-  ctx.scale(rx / Math.max(rx, ry), ry / Math.max(rx, ry));
+  ctx.scale(rx / max, ry / max);
   ctx.beginPath();
-  ctx.arc(0, 0, Math.max(rx, ry), 0, Math.PI * 2);
+  ctx.arc(0, 0, max, 0, Math.PI * 2);
   ctx.fillStyle = g;
   ctx.fill();
   ctx.restore();
