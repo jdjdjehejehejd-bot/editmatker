@@ -6,6 +6,10 @@
 
 ![루나](models/luna/previews/stage-neutral.png)
 
+| 무표정 | 미소 | 웃음 | 놀람 |
+| --- | --- | --- | --- |
+| ![무표정](models/luna/previews/stage-neutral.png) | ![미소](models/luna/previews/stage-smile-close.png) | ![웃음](models/luna/previews/stage-joy-close.png) | ![놀람](models/luna/previews/stage-surprised.png) |
+
 ## 무엇이 되나요
 
 - **모델** — 컨셉 아트를 캔버스 코드로 다시 그려 34개 파트(앞머리 2종 · 눈 7종×2 · 눈썹 3종 · 입 8종 · 눈물 · 홍조 · 뒷머리 · 삐죽머리 · 몸/의상/부츠)로 아틀라스를 만들고, 노드 트리 리그로 조립합니다(`public/vtuber/luna-atlas.png`, `luna-rig.json`).
