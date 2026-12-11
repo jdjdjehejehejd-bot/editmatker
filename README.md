@@ -8,7 +8,7 @@
 
 | 무표정 | 미소 | 웃음 | 놀람 |
 | --- | --- | --- | --- |
-| ![무표정](models/luna/previews/stage-neutral.png) | ![미소](models/luna/previews/stage-smile-close.png) | ![웃음](models/luna/previews/stage-joy-close.png) | ![놀람](models/luna/previews/stage-surprised.png) |
+| ![무표정](models/luna/previews/stage-neutral.png) | ![미소](models/luna/previews/stage-smile-close.png) | ![웃음](models/luna/previews/stage-joy-close.png) | ![놀람](models/luna/previews/stage-surprised-close.png) |
 
 ## 무엇이 되나요
 
