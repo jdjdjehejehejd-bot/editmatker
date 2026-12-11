@@ -1,3 +1,52 @@
+# 루나 — 버추얼 유튜버 스튜디오 (Luna VTuber Studio)
+
+**[▶ 루나 스튜디오 실행하기](https://editmatker.vercel.app/)** · **[에딧 에디터](https://editmatker.vercel.app/editor.html)**
+
+컨셉트 아트(은발 · 별빛 보라눈 · 흑백 크롭탑 & 체크 스커트 · 플랫폼 부츠)로 만든 **실제 동작하는 2D 버튜버 모델과 방송 스튜디오**입니다. 무대 위 루나가 마우스를 따라 고개를 돌리고, 깜빡이고, 마이크 목소리에 입을 맞추고, 표정과 몸짓으로 반응합니다. 화면에 보이는 그대로 녹화해 MP4/WebM으로 저장합니다.
+
+![루나](models/luna/previews/stage-neutral.png)
+
+## 무엇이 되나요
+
+- **모델** — 컨셉 아트를 캔버스 코드로 다시 그려 34개 파트(앞머리 2종 · 눈 7종×2 · 눈썹 3종 · 입 8종 · 눈물 · 홍조 · 뒷머리 · 삐죽머리 · 몸/의상/부츠)로 아틀라스를 만들고, 노드 트리 리그로 조립합니다(`public/vtuber/luna-atlas.png`, `luna-rig.json`).
+- **표정 13종** — 무표정·미소·웃음·활짝·윙크·놀람·슬픔·졸림·삐침·부끄럼·화남·메롱. 눈·눈썹·입·홍조·눈물이 함께 바뀝니다.
+- **움직임 8종** — 인사·끄덕·도리도리·콩콩·흔들·한바퀴·신남 + 자동 아이돌링(가끔 혼자 머리 흔들기, 숨쉬기, 삐죽머리 흔들림, 깜빡임).
+- **립싱크** — 마이크 입력(Web Audio) 또는 노래·음성 파일을 소리 크기·높낮이로 분석해 입 모양(aa/ih/ou/ee)과 크기를 바꿉니다. 목소리 크기에 맞춰 무대 별가루도 반짝입니다.
+- **얼굴 추적** — 웹캠을 켜면 기기 안에서 얼굴을 찾아(face-api, 약 0.9MB 모델) 고개·시선·입·깜빡임·표정을 따라갑니다. 영상은 서버로 보내지 않습니다.
+- **말하기** — 텍스트를 넣으면 머리 위 말풍선으로 한 글자씩 나타나고, 최근 말을 다시 말하게 할 수 있습니다.
+- **무대** — 달빛 방·별의 바다·성운·스튜디오·투명. 줌/높이/좌우 반전, 머리 스타일 A/B, 거울 모드.
+- **녹화** — 무대 포함 / 크로마키(초록) / 투명 배경으로 WebM 저장. 마이크가 켜져 있으면 목소리도 함께 녹음됩니다.
+
+> 마이크·웹캠은 브라우저(기기) 안에서만 처리되고, 언제든 끌 수 있습니다. 표정·움직임·말풍선은 화면에 보이는 그대로 저장됩니다.
+
+## 만드는 법
+
+```bash
+corepack pnpm install
+node models/luna/build-luna.mjs        # 아틀라스·리그·컨셉 아트 사본 생성
+corepack pnpm dev                      # index.html = 루나 스튜디오, editor.html = 에딧 에디터
+```
+
+- `models/luna/kit.mjs` — 캔버스 그리기 도구(곡선·가닥·별·크리스탈 등)
+- `models/luna/character.mjs` — 루나의 모든 파트 그림(얼굴·눈·입·머리카락·의상·부츠)
+- `models/luna/build-luna.mjs` — 파트를 아틀라스로 묶고 `luna-rig.json`(노드·표정·비스림) 기록
+- `src/lib/vtuber/rig.ts` — 리그 렌더러(노드 변환 → 파트 그리기)
+- `src/lib/vtuber/live.ts` — 표정·깜빡임·립싱크·모션을 포즈로 조립
+- `src/lib/vtuber/voice.ts` — 마이크/오디오 파일 분석
+- `src/lib/vtuber/face.ts` — 웹캠 얼굴 추적(지연 로딩)
+- `src/lib/vtuber/scenes.ts` · `stage.ts` — 무대 배경, 말풍선, 별가루, 합성 렌더
+- `src/LunaStudio.tsx` · `src/luna.css` — 스튜디오 화면
+
+무대 렌더러를 node에서 그대로 돌려 확인하는 미리보기:
+
+```bash
+node node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/bin/esbuild \
+  models/luna/stage-entry.ts --bundle --format=esm --platform=neutral --outfile=models/luna/stage-bundle.mjs
+node models/luna/stage-preview.mjs happy 0.6 --close   # models/luna/previews/*.png
+```
+
+---
+
 # editmatker — 자동 하이라이트 에딧 메이커
 
 **[▶ 앱 실행하기](https://editmatker.vercel.app)**
