@@ -17,14 +17,12 @@
   },
   "dependencies": {
     "@tensorflow/tfjs": "4.22.0",
-    "@vladmandic/face-api": "1.7.15",
     "buffer": "6.0.3",
     "nsfwjs": "4.4.0",
     "react": "^19.2.1",
     "react-dom": "^19.2.1"
   },
   "devDependencies": {
-    "@napi-rs/canvas": "0.1.80",
     "@types/node": "^22.20.5",
     "@types/react": "^19.2.1",
     "@types/react-dom": "^19.2.1",

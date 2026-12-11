@@ -106,9 +106,3 @@ temp/
 *.db
 *.sqlite
 *.sqlite3
-
-# 루나 모델 빌드 산출물(esbuild 번들)
-models/luna/stage-bundle.mjs
-
-# Lunarstudio — 별도 저장소로 옮기는 중인 독립 앱 (자체 git 저장소)
-lunastudio/
