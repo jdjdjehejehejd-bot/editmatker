@@ -73,6 +73,7 @@ export default function LunaStudio() {
   const [mirror, setMirror] = useState(true);
   const [showRef, setShowRef] = useState(false);
   const [text, setText] = useState("");
+  const sayInputRef = useRef<HTMLInputElement | null>(null);
   const [chat, setChat] = useState<ChatLine[]>([]);
   const [bubbleText, setBubbleText] = useState("안녕! 나는 루나야 🌙");
   const [recording, setRecording] = useState<RecordState>("idle");
@@ -480,6 +481,39 @@ export default function LunaStudio() {
     playMotion("bounce");
   }, [say, playMotion]);
 
+  // ------- 단축키 (M 마이크 · C 웹캠 · R 녹화 · T 대사 · Esc 닫기) -------
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+      if (e.key === "Escape") {
+        setShowRef(false);
+        if (sayInputRef.current) sayInputRef.current.blur();
+        return;
+      }
+      if (typing) return;
+      const k = e.key.toLowerCase();
+      if (k === "m") {
+        e.preventDefault();
+        void toggleMic();
+      } else if (k === "c") {
+        e.preventDefault();
+        void toggleCam();
+      } else if (k === "r") {
+        e.preventDefault();
+        if (recording === "recording") stopRecording();
+        else if (recording === "idle") void startRecording();
+      } else if (k === "t") {
+        e.preventDefault();
+        setRefTab("concept");
+        requestAnimationFrame(() => sayInputRef.current?.focus());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleMic, toggleCam, recording, startRecording, stopRecording]);
+
   const submitText = useCallback(() => {
     if (!text.trim()) return;
     // 글자 수에 따라 말풍선 시간
@@ -661,6 +695,7 @@ export default function LunaStudio() {
                   <h3>말하기</h3>
                   <div className="luna-say">
                     <input
+                      ref={sayInputRef}
                       value={text}
                       placeholder="루나가 할 말을 적어 주세요"
                       onChange={(e) => setText(e.target.value)}
